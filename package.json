@@ -1,0 +1,26 @@
+{
+  "name": "prism",
+  "private": true,
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@fontsource-variable/mona-sans": "^5.3.1",
+    "@tauri-apps/api": "^2.13.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
+    "@tauri-apps/cli": "^2.13.1",
+    "@tsconfig/svelte": "^5.0.9",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.6"
+  }
+}

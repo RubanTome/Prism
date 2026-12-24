@@ -1,0 +1,181 @@
+<script lang="ts">
+  import Controls from "./lib/Controls.svelte";
+  import { css } from "./lib/color";
+  import { glass } from "./lib/glass";
+  import Hardware from "./lib/Hardware.svelte";
+  import { t } from "./lib/i18n";
+  import Icon from "./lib/Icon.svelte";
+  import { prism } from "./lib/prism.svelte";
+  import Rig from "./lib/Rig.svelte";
+  import Room from "./lib/Room.svelte";
+
+  let view = $state<"lights" | "hardware">("lights");
+
+  const swatch = (id: string) => {
+    const colors = prism.frame[id] ?? [];
+    const stops = [0, 0.33, 0.66].map((at) => css(colors[Math.floor(at * colors.length)]));
+    return `linear-gradient(135deg, ${stops.join()})`;
+  };
+  const demo = $derived(prism.devices.some((d) => d.simulated));
+
+  void prism.start();
+</script>
+
+<Room />
+
+<header data-tauri-drag-region>
+  <div class="caption">
+    <button aria-label={t.minimize} title={t.minimize} onclick={() => prism.backend.window("minimize")}><Icon name="minimize" /></button>
+    <button aria-label={t.maximize} title={t.maximize} onclick={() => prism.backend.window("toggleMaximize")}><Icon name="maximize" /></button>
+    <button aria-label={t.close} title={t.close} onclick={() => prism.backend.window("close")}><Icon name="close" /></button>
+  </div>
+</header>
+
+{#if prism.failed}
+  <p class="failure" role="alert">{t.startError}</p>
+{:else if prism.ready}
+  <nav class="glass" {@attach glass({ bezel: 18, strength: 34, blur: 3 })}>
+    <button class={{ active: view === "lights" }} aria-current={view === "lights"} onclick={() => (view = "lights")}><Icon name="lights" />{t.lights}</button>
+    <button class={{ active: view === "hardware" }} aria-current={view === "hardware"} onclick={() => (view = "hardware")}><Icon name="hardware" />{t.hardware}</button>
+    <button class={["power", !prism.lighting.power && "off"]} onclick={() => prism.togglePower()}>
+      <Icon name="power" />{prism.lighting.power ? t.turnOff : t.turnOn}
+    </button>
+  </nav>
+
+  {#if view === "lights"}
+    <main>
+      <Rig />
+      <div class="targets glass" {@attach glass({ bezel: 16, strength: 30, blur: 3 })}>
+        <button class={{ active: !prism.selected }} aria-pressed={!prism.selected} onclick={() => (prism.selected = null)}>{t.everything}</button>
+        {#each prism.devices as device (device.id)}
+          <button
+            class={{ active: prism.selected === device.id }}
+            aria-pressed={prism.selected === device.id}
+            onclick={() => (prism.selected = device.id)}
+          >
+            <i style:background={swatch(device.id)}></i>{prism.label(device)}
+          </button>
+        {/each}
+      </div>
+      {#if demo}<p class="demo">{t.demo}</p>{/if}
+    </main>
+    <Controls />
+  {:else}
+    <Hardware />
+  {/if}
+{/if}
+
+<style>
+  header {
+    position: fixed;
+    inset: 0 0 auto;
+    height: 40px;
+    z-index: 3;
+  }
+  .caption {
+    position: absolute;
+    right: 0;
+    display: flex;
+  }
+  .caption button {
+    display: grid;
+    place-items: center;
+    width: 46px;
+    height: 36px;
+  }
+  .caption button:hover {
+    background: rgb(255 255 255 / 0.14);
+  }
+  .caption button:last-child:hover {
+    background: #c42b1c;
+  }
+  .caption button:focus-visible {
+    outline-offset: -3px;
+  }
+  nav {
+    position: fixed;
+    left: 20px;
+    top: 50%;
+    translate: 0 -50%;
+    z-index: 2;
+    display: grid;
+    gap: 6px;
+    width: 92px;
+    padding: 8px;
+    border-radius: 30px;
+  }
+  nav button {
+    display: grid;
+    justify-items: center;
+    gap: 5px;
+    padding: 12px 2px 10px;
+    border-radius: 22px;
+    font-size: 12px;
+    font-weight: 540;
+    color: var(--ink-soft);
+  }
+  nav button:hover,
+  .targets button:hover {
+    color: var(--ink);
+  }
+  nav .active,
+  .targets .active {
+    color: var(--ink);
+    background: rgb(255 255 255 / 0.17);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3);
+  }
+  nav .power {
+    margin-top: 28px;
+  }
+  nav .off {
+    color: var(--metal);
+    background: var(--ink);
+  }
+  main {
+    position: fixed;
+    inset: 40px 362px 20px 122px;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto auto;
+    justify-items: center;
+    gap: 14px;
+  }
+  .targets {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    max-width: 100%;
+    padding: 6px;
+    border-radius: 25px;
+  }
+  .targets button {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 38px;
+    padding: 0 10px;
+    border-radius: 19px;
+    font-weight: 540;
+    font-size: 13px;
+    white-space: nowrap;
+    color: var(--ink-soft);
+  }
+  .targets i {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px var(--edge);
+  }
+  .demo {
+    max-width: 60ch;
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--ink-soft);
+  }
+  .failure {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-content: center;
+    font-size: 16px;
+  }
+</style>

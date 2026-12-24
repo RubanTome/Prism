@@ -1,0 +1,13 @@
+//! Core of Prism: everything that does not depend on a user interface.
+
+pub mod color;
+pub mod demo;
+pub mod device;
+pub mod effect;
+pub mod engine;
+pub mod scan;
+
+pub use color::Rgb;
+pub use device::{Device, DeviceError, DeviceInfo, DeviceKind, Provider, Zone};
+pub use effect::{Effect, Lighting};
+pub use engine::{Engine, LightingState};

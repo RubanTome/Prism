@@ -1,0 +1,22 @@
+# Dependencies and build output
+node_modules/
+dist/
+target/
+src-tauri/gen/
+
+# Local assistant memory, never published
+CLAUDE.md
+CLAUDE.local.md
+MEMORY.md
+.claude/
+
+# Secrets
+.env
+.env.*
+*.key
+*.key.pub
+
+# Editors and OS
+.vscode/
+.idea/
+Thumbs.db
