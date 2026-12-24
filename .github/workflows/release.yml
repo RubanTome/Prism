@@ -22,9 +22,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
       - run: npm run tauri build
+      # After the build, so that no build script ever sees the key.
+      - name: Sign the installer for the updates
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          npx tauri signer sign --app-version "$version" "target/release/bundle/nsis/Prism_${version}_x64-setup.exe"
+          node scripts/update-manifest.mjs "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+      # Prism reads latest.json from the latest release: publishing it is what offers the update.
       # Left as a draft: the installer is tried on a real PC before it is published.
       - name: Create the draft release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" target/release/bundle/nsis/*-setup.exe --verify-tag --draft --generate-notes --title "Prism $GITHUB_REF_NAME"
+        run: gh release create "$GITHUB_REF_NAME" target/release/bundle/nsis/*-setup.exe target/release/bundle/nsis/latest.json --verify-tag --draft --generate-notes --title "Prism $GITHUB_REF_NAME"

@@ -3,7 +3,7 @@ name: Installer
 # Installs Prism for real, which needs a computer that can be thrown away.
 on:
   pull_request:
-    paths: ["src-tauri/**", "scripts/test-installer.ps1", ".github/workflows/installer.yml"]
+    paths: ["src-tauri/**", "scripts/test-*", "scripts/update-manifest.mjs", ".github/workflows/installer.yml"]
   workflow_dispatch:
 
 permissions:
@@ -28,4 +28,6 @@ jobs:
       - run: npm ci
       - run: npm run tauri build
       - run: ./scripts/test-installer.ps1
+        shell: pwsh
+      - run: ./scripts/test-update.ps1
         shell: pwsh

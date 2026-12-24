@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { DeviceInfo, Frame, HardwareReport, LightingState, Snapshot } from "./types";
+import type { DeviceInfo, Frame, HardwareReport, LightingState, Snapshot, UpdateStatus } from "./types";
 
 export interface Backend {
   snapshot(): Promise<Snapshot>;
@@ -13,6 +13,11 @@ export interface Backend {
   /** Restarts Prism with the memory lights. Rejects when the user refuses. */
   enableMemory(): Promise<void>;
   onLightingChanged(handler: (lighting: LightingState) => void): void;
+  update(): Promise<UpdateStatus>;
+  checkUpdate(): Promise<void>;
+  /** Downloads the update, then closes Prism to install it. */
+  installUpdate(): Promise<void>;
+  onUpdateChanged(handler: (status: UpdateStatus) => void): void;
   window(action: "minimize" | "toggleMaximize" | "close"): void;
 }
 
@@ -25,6 +30,12 @@ const tauri: Backend = {
   enableMemory: () => invoke("enable_memory"),
   onLightingChanged: (handler) => {
     void listen<LightingState>("lighting-changed", (event) => handler(event.payload));
+  },
+  update: () => invoke("get_update"),
+  checkUpdate: () => invoke("check_update"),
+  installUpdate: () => invoke("install_update"),
+  onUpdateChanged: (handler) => {
+    void listen<UpdateStatus>("update-changed", (event) => handler(event.payload));
   },
   window: (action) => void getCurrentWindow()[action](),
 };

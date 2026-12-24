@@ -8,8 +8,10 @@
   import { prism } from "./lib/prism.svelte";
   import Rig from "./lib/Rig.svelte";
   import Room from "./lib/Room.svelte";
+  import Settings from "./lib/Settings.svelte";
+  import UpdateNotice from "./lib/UpdateNotice.svelte";
 
-  let view = $state<"lights" | "hardware">("lights");
+  let view = $state<"lights" | "hardware" | "settings">("lights");
 
   const swatch = (id: string) => {
     const colors = prism.frame[id] ?? [];
@@ -37,12 +39,14 @@
   <nav class="glass" {@attach glass({ bezel: 18, strength: 34, blur: 3 })}>
     <button class={{ active: view === "lights" }} aria-current={view === "lights"} onclick={() => (view = "lights")}><Icon name="lights" />{t.lights}</button>
     <button class={{ active: view === "hardware" }} aria-current={view === "hardware"} onclick={() => (view = "hardware")}><Icon name="hardware" />{t.hardware}</button>
+    <button class={{ active: view === "settings", news: prism.update.version }} aria-current={view === "settings"} onclick={() => (view = "settings")}><Icon name="settings" />{t.settings}</button>
     <button class={["power", !prism.lighting.power && "off"]} onclick={() => prism.togglePower()}>
       <Icon name="power" />{prism.lighting.power ? t.turnOff : t.turnOn}
     </button>
   </nav>
 
   {#if view === "lights"}
+    <UpdateNotice />
     <main>
       <Rig />
       <div class="targets glass" {@attach glass({ bezel: 16, strength: 30, blur: 3 })}>
@@ -60,8 +64,10 @@
       {#if demo}<p class="demo">{t.demo}</p>{/if}
     </main>
     <Controls />
-  {:else}
+  {:else if view === "hardware"}
     <Hardware />
+  {:else}
+    <Settings />
   {/if}
 {/if}
 
@@ -123,6 +129,20 @@
     color: var(--ink);
     background: rgb(255 255 255 / 0.17);
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3);
+  }
+  /* An update is waiting in the settings. */
+  nav .news {
+    position: relative;
+  }
+  nav .news::after {
+    content: "";
+    position: absolute;
+    top: 8px;
+    right: 18px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #3d9bff;
   }
   nav .power {
     margin-top: 28px;

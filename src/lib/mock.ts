@@ -1,7 +1,7 @@
 // Development only: lets `npm run dev` show the interface without the Rust side.
 import type { Backend } from "./api";
 import { hueToRgb } from "./color";
-import type { DeviceInfo, DeviceKind, Frame, LightingState, Rgb } from "./types";
+import type { DeviceInfo, DeviceKind, Frame, LightingState, Rgb, UpdateStatus } from "./types";
 
 const device = (kind: DeviceKind, name: string, leds: number): DeviceInfo => ({
   id: `demo-${kind}`,
@@ -33,6 +33,11 @@ let lighting: LightingState = {
   delays: {},
   modes: [],
 };
+
+let update: UpdateStatus = { step: "available", version: "9.9.9", progress: 0, problem: null };
+let showUpdate = (_: UpdateStatus) => {};
+const setUpdate = (change: Partial<UpdateStatus>) => showUpdate((update = { ...update, ...change }));
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const mock: Backend = {
   snapshot: async () => ({ version: "0.0.0-dev", devices, lighting: structuredClone(lighting) }),
@@ -72,5 +77,23 @@ export const mock: Backend = {
   detect: async () => devices,
   enableMemory: async () => {},
   onLightingChanged: () => {},
+  update: async () => update,
+  checkUpdate: async () => {
+    setUpdate({ step: "checking", problem: null });
+    await wait(600);
+    setUpdate({ step: "available", version: "9.9.9" });
+  },
+  installUpdate: async () => {
+    for (let progress = 0; progress <= 100; progress += 4) {
+      setUpdate({ step: "downloading", progress, problem: null });
+      await wait(80);
+    }
+    setUpdate({ step: "installing" });
+    await wait(1500);
+    setUpdate({ step: "available", problem: "install" });
+  },
+  onUpdateChanged: (handler) => {
+    showUpdate = handler;
+  },
   window: () => {},
 };
