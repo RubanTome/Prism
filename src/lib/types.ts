@@ -40,6 +40,8 @@ export interface LightingState {
   overrides: Record<string, Lighting>;
   led_counts: Record<string, number>;
   color_orders: Record<string, ColorOrder>;
+  /** Extra milliseconds before a device shows a colour. */
+  delays: Record<string, number>;
   modes: CustomMode[];
 }
 

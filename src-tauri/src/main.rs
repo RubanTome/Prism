@@ -105,6 +105,7 @@ fn get_frame(prism: State<Prism>) -> Frame {
 async fn scan_hardware(prism: State<'_, Prism>) -> Result<HardwareReport, ()> {
     let mut report = scan::scan();
     report.drivers = lock(&prism.notes).clone();
+    report.drivers.extend(prism.read(Engine::timings));
     report.problems.extend(prism.read(Engine::failures));
     Ok(report)
 }

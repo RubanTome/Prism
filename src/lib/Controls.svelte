@@ -28,10 +28,12 @@
     musicSpectrum: "rainbow",
   };
   const MAX_PALETTE = 8;
+  const MAX_DELAY = 1000;
   const orders: ColorOrder[] = ["rgb", "rbg", "grb", "gbr", "brg", "bgr"];
 
   const light = $derived(prism.current);
   const device = $derived(prism.devices.find((d) => d.id === prism.selected));
+  const delay = $derived(device ? (prism.lighting.delays[device.id] ?? 0) : 0);
   const own = $derived(!!device && device.id in prism.lighting.overrides);
   /** Null stands for the flames, which only fire has. */
   const source = $derived(light.source ?? (light.effect === "fire" ? null : (usual[light.effect] ?? "single")));
@@ -147,6 +149,11 @@
   {/if}
 
   {#if device && !device.simulated}
+    <label class="slider">
+      <span>{t.delay}<output>{delay} ms</output></span>
+      <input type="range" min="0" max={MAX_DELAY} step="10" value={delay} style:--fill={delay / MAX_DELAY} oninput={(e) => prism.setDelay(device.id, e.currentTarget.valueAsNumber)} />
+      <small class="hint">{t.delayHint}</small>
+    </label>
     <label class="order">
       <span>{t.colorOrder}</span>
       <select value={prism.lighting.color_orders[device.id] ?? "rgb"} onchange={(e) => prism.setColorOrder(device.id, e.currentTarget.value as ColorOrder)}>

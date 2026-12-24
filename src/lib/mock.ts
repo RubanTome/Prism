@@ -30,6 +30,7 @@ let lighting: LightingState = {
   overrides: {},
   led_counts: {},
   color_orders: {},
+  delays: {},
   modes: [],
 };
 
