@@ -1,13 +1,15 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { Frame, HardwareReport, LightingState, Snapshot } from "./types";
+import type { DeviceInfo, Frame, HardwareReport, LightingState, Snapshot } from "./types";
 
 export interface Backend {
   snapshot(): Promise<Snapshot>;
   setLighting(lighting: LightingState): Promise<void>;
   frame(): Promise<Frame>;
   scan(): Promise<HardwareReport>;
+  /** Closes every device and searches again. */
+  detect(): Promise<DeviceInfo[]>;
   onLightingChanged(handler: (lighting: LightingState) => void): void;
   window(action: "minimize" | "toggleMaximize" | "close"): void;
 }
@@ -17,6 +19,7 @@ const tauri: Backend = {
   setLighting: (lighting) => invoke("set_lighting", { lighting }),
   frame: () => invoke("get_frame"),
   scan: () => invoke("scan_hardware"),
+  detect: () => invoke("detect_devices"),
   onLightingChanged: (handler) => {
     void listen<LightingState>("lighting-changed", (event) => handler(event.payload));
   },

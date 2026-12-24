@@ -2,17 +2,21 @@
 
 One Windows app for every RGB light in a gaming PC: same colors everywhere, low memory use, no vendor suites.
 
-> **Early development.** Prism does not drive real hardware yet. It runs with demo devices and can list the
-> lighting controllers it recognizes on your PC.
+> **Early development.** The hardware drivers are new and still being tried on real PCs. Close other lighting
+> software first: two programs driving the same lights undo each other.
 
 ## Status
 
 | Feature | State |
 |---|---|
-| Lighting engine with synchronized effects and per-device lighting | Working, demo devices only |
-| Read-only hardware report | Working |
+| Synchronized effects, palettes, your own saved modes | Working |
+| Effects that follow the sound your PC plays | Working |
 | Tray mode that frees the window's memory | Working |
-| ASUS Aura, Corsair memory, Gigabyte graphics cards and coolers | Planned |
+| ASUS Aura USB motherboards, with their 12 V and ARGB headers | New, to be confirmed on hardware |
+| Ducky One 2 RGB, One 2 RGB TKL, Shine 7 | New, to be confirmed on hardware |
+| SteelSeries QcK Prism cloth mouse mats | New, to be confirmed on hardware |
+| Gigabyte AORUS RTX 3070 Ti MASTER | New, to be confirmed on hardware |
+| Gigabyte AORUS liquid coolers, Corsair memory, Logitech | Planned |
 | Built-in updates | Planned |
 | Home Assistant through MQTT | Planned |
 | LCD screens on coolers and graphics cards | Planned, needs protocol research |
@@ -31,9 +35,9 @@ npm run tauri build    # build the installer
 
 ## Contributing
 
-Work happens on branches such as `feat/asus-aura`, and pull request titles follow
+Work happens on branches such as `feat/aorus-cooler`, and pull request titles follow
 [Conventional Commits](https://www.conventionalcommits.org). To request a device, open an issue with the report from
-the Hardware page. It contains no serial numbers.
+the Hardware page. It contains no serial numbers. Drivers never write to the permanent memory of a device.
 
 ## License
 

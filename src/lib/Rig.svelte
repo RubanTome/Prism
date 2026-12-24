@@ -1,7 +1,7 @@
 <script lang="ts">
   import { css } from "./color";
   import { prism } from "./prism.svelte";
-  import type { DeviceKind } from "./types";
+  import type { DeviceKind, Rgb } from "./types";
 
   /** SVG arc number `i` of `n` around a circle, with a small gap between arcs. */
   function arc(cx: number, cy: number, r: number, i: number, n: number) {
@@ -16,7 +16,7 @@
   const fans = [140, 305, 470];
 
   // Fixed drawing slots. Colours are sampled, so any LED count fits.
-  const shapes: { kind: DeviceKind; width: number; paths: string[]; hit: string }[] = [
+  const inside: { kind: DeviceKind; width: number; paths: string[]; hit: string }[] = [
     {
       kind: "motherboard",
       width: 7,
@@ -48,19 +48,43 @@
       hit: "M484 66h144v478H484Z",
     },
   ];
+  const onDesk: typeof inside = [
+    {
+      kind: "keyboard",
+      width: 9,
+      paths: range(18).map((i) => `M${136 + i * 17.5} 648 v36`),
+      hit: "M112 624h342v84H112Z",
+    },
+    {
+      kind: "mousepad",
+      width: 6,
+      paths: ["M480 708 h140 a14 14 0 0 0 14 -14 V666", "M634 666 V638 a14 14 0 0 0 -14 -14 H480"],
+      hit: "M470 614h174v104H470Z",
+    },
+  ];
 
+  const has = (kind: DeviceKind) => prism.devices.some((d) => d.kind === kind);
+  const desk = $derived(has("keyboard") || has("mousepad"));
+  const height = $derived(desk ? 730 : 590);
+
+  /** Evenly spaced colours of a device. */
+  const pick = (colors: Rgb[], i: number, n: number) => css(colors[Math.floor((i * colors.length) / n)]);
+
+  // Devices of the same kind share its drawing: each ARGB header gets some of the fans.
   const drawn = $derived(
-    shapes.flatMap((shape) => {
-      const device = prism.devices.find((d) => d.kind === shape.kind);
+    [...inside, ...onDesk].flatMap((shape) => {
+      const devices = prism.devices.filter((d) => d.kind === shape.kind);
+      const device = devices.find((d) => d.id === prism.selected) ?? devices[0];
       if (!device) return [];
-      const colors = prism.frame[device.id] ?? [];
+      const groups = shape.kind === "case" ? fans.length : 1;
+      const size = shape.paths.length / groups;
       return [
         {
           ...shape,
           device,
           lights: shape.paths.map((d, i) => ({
             d,
-            color: css(colors[Math.floor((i * colors.length) / shape.paths.length)]),
+            color: pick(prism.frame[devices[Math.floor(i / size) % devices.length].id] ?? [], devices.length > 1 ? i % size : i, devices.length > 1 ? size : shape.paths.length),
           })),
         },
       ];
@@ -90,7 +114,7 @@
   });
 </script>
 
-<svg class="rig" viewBox="30 10 650 590" role="group">
+<svg class="rig" viewBox="30 10 650 {height}" role="group">
   <defs>
     <linearGradient id="shell" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#fff" stop-opacity="0.5" />
@@ -119,12 +143,17 @@
       <circle cx="556" cy={y} r="15" fill="#10141b" />
     {/each}
   </g>
+  {#if has("keyboard")}<rect x="112" y="624" width="342" height="84" rx="14" fill="#0c0f15" stroke="url(#shell)" stroke-width="2" />{/if}
+  {#if has("mousepad")}
+    <rect x="474" y="618" width="166" height="96" rx="18" fill="#0c0f15" stroke="url(#shell)" stroke-width="2" />
+    <rect x="543" y="642" width="28" height="46" rx="14" fill="#232a37" />
+  {/if}
   <circle cx="262" cy="196" r="42" fill="#0a0d12" />
   <path d="M262 172 L284 212 H240 Z" fill="none" stroke="#fff" stroke-opacity="0.75" stroke-width="3" stroke-linejoin="round" />
 
   <!-- The same lights twice: a soft glow, then the sharp LEDs -->
-  <foreignObject x="30" y="10" width="650" height="590">
-    <canvas bind:this={glow} width={650 * GLOW} height={590 * GLOW}></canvas>
+  <foreignObject x="30" y="10" width="650" {height}>
+    <canvas bind:this={glow} width={650 * GLOW} height={height * GLOW}></canvas>
   </foreignObject>
   <g fill="none" stroke-linecap="round">
     {#each drawn as { kind, width, lights } (kind)}

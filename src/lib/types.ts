@@ -1,21 +1,44 @@
 // Mirrors the types serialised by prism-core and src-tauri.
 
 export type Rgb = [number, number, number];
-export type Effect = "static" | "breathing" | "cycle" | "spectrum" | "wave";
-export type DeviceKind = "motherboard" | "memory" | "gpu" | "cooler" | "case" | "other";
+export type Effect =
+  | "static"
+  | "breathing"
+  | "strobe"
+  | "cycle"
+  | "spectrum"
+  | "wave"
+  | "comet"
+  | "stars"
+  | "fire"
+  | "musicPulse"
+  | "musicSpectrum"
+  | "musicMeter";
+export type Source = "single" | "rainbow" | "palette";
+export type DeviceKind = "motherboard" | "memory" | "gpu" | "cooler" | "case" | "keyboard" | "mousepad" | "other";
 export type Frame = Record<string, Rgb[]>;
 
 export interface Lighting {
   effect: Effect;
   color: Rgb;
+  /** Null keeps the usual colours of the effect. */
+  source: Source | null;
+  palette: Rgb[];
   brightness: number;
   speed: number;
+}
+
+export interface CustomMode {
+  name: string;
+  lighting: Lighting;
 }
 
 export interface LightingState {
   power: boolean;
   shared: Lighting;
   overrides: Record<string, Lighting>;
+  led_counts: Record<string, number>;
+  modes: CustomMode[];
 }
 
 export interface DeviceInfo {
@@ -23,6 +46,8 @@ export interface DeviceInfo {
   name: string;
   kind: DeviceKind;
   zones: { name: string; leds: number }[];
+  /** Set when the user must say how many LEDs are plugged in. */
+  max_leds: number | null;
   simulated: boolean;
 }
 
@@ -43,6 +68,9 @@ export interface HardwareReport {
     interface: number;
     name: string;
     family: string | null;
+    supported: boolean;
   }[];
+  drivers: string[];
+  conflicts: string[];
   problems: string[];
 }

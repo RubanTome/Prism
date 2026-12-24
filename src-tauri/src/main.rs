@@ -5,12 +5,13 @@ mod tray;
 
 use prism_core::{
     demo::DemoProvider,
+    drivers,
     engine::Frame,
     scan::{self, HardwareReport},
-    Device, DeviceInfo, Engine, LightingState, Provider,
+    DeviceInfo, Engine, LightingState, Provider,
 };
 use serde::Serialize;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use store::Store;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindowBuilder};
 
@@ -18,25 +19,60 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindowBuilder};
 const STATE_EVENT: &str = "lighting-changed";
 
 struct Prism {
-    engine: Engine,
+    /// None only while devices are being searched for again.
+    engine: Mutex<Option<Engine>>,
+    detecting: Mutex<()>,
+    /// What the drivers said during the last search.
+    notes: Mutex<Vec<String>>,
     lighting: Mutex<LightingState>,
     store: Store,
 }
 
 impl Prism {
     fn lighting(&self) -> LightingState {
-        self.lighting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock(&self.lighting).clone()
     }
 
     fn set_lighting(&self, state: LightingState) {
         let state = state.sanitized();
-        *self.lighting.lock().unwrap_or_else(PoisonError::into_inner) = state.clone();
-        self.engine.set_state(state.clone());
+        *lock(&self.lighting) = state.clone();
+        if let Some(engine) = lock(&self.engine).as_ref() {
+            engine.set_state(state.clone());
+        }
         self.store.save(state);
     }
+
+    /// Reads from the engine, or gives an empty value while there is none.
+    fn read<T: Default>(&self, get: impl FnOnce(&Engine) -> T) -> T {
+        lock(&self.engine).as_ref().map(get).unwrap_or_default()
+    }
+
+    /// Closes every device, then looks for them again.
+    fn detect(&self) {
+        let _one_at_a_time = lock(&self.detecting);
+        // Released during the search, because the window keeps reading the engine.
+        let old = lock(&self.engine).take();
+        drop(old);
+        let (new, notes) = start_engine(self.lighting());
+        *lock(&self.notes) = notes;
+        let mut engine = lock(&self.engine);
+        // The lighting may have changed during the search.
+        new.set_state(self.lighting());
+        *engine = Some(new);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Uses real devices when there are any, demonstration devices otherwise.
+fn start_engine(lighting: LightingState) -> (Engine, Vec<String>) {
+    let mut found = drivers::detect();
+    if found.devices.is_empty() {
+        found.devices = DemoProvider.detect().unwrap_or_default().devices;
+    }
+    (Engine::start(found.devices, lighting), found.notes)
 }
 
 #[derive(Serialize)]
@@ -50,7 +86,7 @@ struct Snapshot {
 fn get_snapshot(app: AppHandle, prism: State<Prism>) -> Snapshot {
     Snapshot {
         version: app.package_info().version.to_string(),
-        devices: prism.engine.devices().to_vec(),
+        devices: prism.read(|engine| engine.devices().to_vec()),
         lighting: prism.lighting(),
     }
 }
@@ -62,12 +98,21 @@ fn set_lighting(prism: State<Prism>, lighting: LightingState) {
 
 #[tauri::command]
 fn get_frame(prism: State<Prism>) -> Frame {
-    prism.engine.frame()
+    prism.read(Engine::frame)
 }
 
 #[tauri::command]
-async fn scan_hardware() -> HardwareReport {
-    scan::scan()
+async fn scan_hardware(prism: State<'_, Prism>) -> Result<HardwareReport, ()> {
+    let mut report = scan::scan();
+    report.drivers = lock(&prism.notes).clone();
+    report.problems.extend(prism.read(Engine::failures));
+    Ok(report)
+}
+
+#[tauri::command]
+async fn detect_devices(prism: State<'_, Prism>) -> Result<Vec<DeviceInfo>, ()> {
+    prism.detect();
+    Ok(prism.read(|engine| engine.devices().to_vec()))
 }
 
 fn toggle_power(app: &AppHandle) {
@@ -93,23 +138,6 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-/// Real devices when there are any, demonstration devices otherwise.
-fn detect_devices() -> Vec<Box<dyn Device>> {
-    // Hardware drivers join this list as they are written.
-    let providers: [Box<dyn Provider>; 0] = [];
-    let mut devices = Vec::new();
-    for provider in &providers {
-        match provider.detect() {
-            Ok(found) => devices.extend(found),
-            Err(e) => eprintln!("{} detection failed: {e}", provider.name()),
-        }
-    }
-    if devices.is_empty() {
-        devices = DemoProvider.detect().unwrap_or_default();
-    }
-    devices
-}
-
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -118,8 +146,11 @@ fn main() {
         .setup(|app| {
             let store = Store::open(app.path().app_config_dir()?);
             let lighting = store.load();
+            let (engine, notes) = start_engine(lighting.clone());
             app.manage(Prism {
-                engine: Engine::start(detect_devices(), lighting.clone()),
+                engine: Mutex::new(Some(engine)),
+                detecting: Mutex::new(()),
+                notes: Mutex::new(notes),
                 lighting: Mutex::new(lighting),
                 store,
             });
@@ -130,7 +161,8 @@ fn main() {
             get_snapshot,
             set_lighting,
             get_frame,
-            scan_hardware
+            scan_hardware,
+            detect_devices
         ])
         .build(tauri::generate_context!())
         .expect("Prism could not start")
@@ -139,7 +171,11 @@ fn main() {
             RunEvent::ExitRequested {
                 code: None, api, ..
             } => api.prevent_exit(),
-            RunEvent::Exit => app.state::<Prism>().store.flush(),
+            RunEvent::Exit => {
+                let prism = app.state::<Prism>();
+                *lock(&prism.engine) = None;
+                prism.store.flush();
+            }
             _ => {}
         });
 }

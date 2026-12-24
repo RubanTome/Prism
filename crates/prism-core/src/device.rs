@@ -1,5 +1,6 @@
-use crate::Rgb;
+use crate::{drivers::Detection, Rgb};
 use serde::Serialize;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -9,6 +10,8 @@ pub enum DeviceKind {
     Gpu,
     Cooler,
     Case,
+    Keyboard,
+    Mousepad,
     Other,
 }
 
@@ -25,6 +28,8 @@ pub struct DeviceInfo {
     pub name: String,
     pub kind: DeviceKind,
     pub zones: Vec<Zone>,
+    /// Set when the user must say how many LEDs are plugged in, up to this many.
+    pub max_leds: Option<usize>,
     /// True for demonstration devices that drive no real hardware.
     pub simulated: bool,
 }
@@ -45,7 +50,13 @@ pub enum DeviceError {
 pub trait Device: Send {
     fn info(&self) -> &DeviceInfo;
 
+    /// Shortest time between two writes, for hardware on a slow bus.
+    fn min_interval(&self) -> Duration {
+        Duration::ZERO
+    }
+
     /// Sends one colour per LED, zones concatenated in declaration order.
+    /// There are fewer colours than LEDs when the user shortened the strip.
     fn apply(&mut self, colors: &[Rgb]) -> Result<(), DeviceError>;
 }
 
@@ -54,5 +65,5 @@ pub trait Device: Send {
 /// Implementations must identify hardware with certainty before writing to it.
 pub trait Provider {
     fn name(&self) -> &'static str;
-    fn detect(&self) -> Result<Vec<Box<dyn Device>>, DeviceError>;
+    fn detect(&self) -> Result<Detection, DeviceError>;
 }

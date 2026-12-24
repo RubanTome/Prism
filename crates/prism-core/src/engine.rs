@@ -1,13 +1,27 @@
-use crate::{Device, DeviceInfo, Lighting, Rgb};
+use crate::{
+    audio::{Levels, Listener},
+    effect::PHASE_CYCLES,
+    Device, DeviceInfo, Lighting, Rgb,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError},
+    sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 
 const FRAME: Duration = Duration::from_millis(33);
+/// Pause after a failed write, so that an unplugged device costs nothing.
+const RETRY: Duration = Duration::from_secs(2);
+const MAX_NAME: usize = 40;
+
+/// Lighting the user saved under a name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomMode {
+    pub name: String,
+    pub lighting: Lighting,
+}
 
 /// Everything the user can change about the lights.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18,6 +32,9 @@ pub struct LightingState {
     pub shared: Lighting,
     /// Device id to its own lighting.
     pub overrides: BTreeMap<String, Lighting>,
+    /// Device id to the number of LEDs plugged in, where only the user knows.
+    pub led_counts: BTreeMap<String, usize>,
+    pub modes: Vec<CustomMode>,
 }
 
 impl Default for LightingState {
@@ -26,6 +43,8 @@ impl Default for LightingState {
             power: true,
             shared: Lighting::default(),
             overrides: BTreeMap::new(),
+            led_counts: BTreeMap::new(),
+            modes: Vec::new(),
         }
     }
 }
@@ -33,18 +52,32 @@ impl Default for LightingState {
 impl LightingState {
     pub fn sanitized(mut self) -> Self {
         self.shared = self.shared.sanitized();
-        for lighting in self.overrides.values_mut() {
-            *lighting = lighting.sanitized();
+        self.overrides = std::mem::take(&mut self.overrides)
+            .into_iter()
+            .map(|(id, lighting)| (id, lighting.sanitized()))
+            .collect();
+        for mode in &mut self.modes {
+            mode.name = mode.name.trim().chars().take(MAX_NAME).collect();
+            mode.lighting = mode.lighting.clone().sanitized();
         }
+        self.modes.retain(|mode| !mode.name.is_empty());
         self
     }
 
     fn lighting_for(&self, id: &str) -> Lighting {
-        let mut lighting = self.overrides.get(id).copied().unwrap_or(self.shared);
+        let mut lighting = self.overrides.get(id).unwrap_or(&self.shared).clone();
         if !self.power {
             lighting.brightness = 0.0;
         }
         lighting
+    }
+
+    /// LEDs to light on a device.
+    fn led_count(&self, info: &DeviceInfo) -> usize {
+        let chosen = info
+            .max_leds
+            .and_then(|max| Some((*self.led_counts.get(&info.id)?).clamp(1, max)));
+        chosen.unwrap_or_else(|| info.led_count())
     }
 }
 
@@ -59,11 +92,13 @@ enum Command {
 /// Owns the devices on a dedicated thread.
 ///
 /// The thread sleeps until the next command while nothing is animated, so
-/// static lighting costs no CPU time.
+/// static lighting costs no CPU time. Each device is written to from a thread
+/// of its own, because some take longer than a frame.
 pub struct Engine {
     commands: mpsc::Sender<Command>,
     frame: Arc<Mutex<Frame>>,
     devices: Vec<DeviceInfo>,
+    outputs: Vec<Arc<Output>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -73,14 +108,17 @@ impl Engine {
         let frame = Arc::new(Mutex::new(Frame::new()));
         let infos = devices.iter().map(|d| d.info().clone()).collect();
         let shared_frame = Arc::clone(&frame);
+        let slots: Vec<Slot> = devices.into_iter().map(Slot::new).collect();
+        let outputs = slots.iter().map(|s| Arc::clone(&s.output)).collect();
         let thread = std::thread::Builder::new()
             .name("prism-engine".into())
-            .spawn(move || run(devices, state.sanitized(), receiver, shared_frame))
+            .spawn(move || run(slots, state.sanitized(), receiver, shared_frame))
             .expect("the engine thread must start");
         Self {
             commands,
             frame,
             devices: infos,
+            outputs,
             thread: Some(thread),
         }
     }
@@ -97,6 +135,19 @@ impl Engine {
     pub fn frame(&self) -> Frame {
         lock(&self.frame).clone()
     }
+
+    /// Devices whose last write failed, with the reason.
+    pub fn failures(&self) -> Vec<String> {
+        let failed = |(info, output): (&DeviceInfo, &Arc<Output>)| {
+            let error = lock(&output.job).error.clone()?;
+            Some(format!("{}: {error}", info.name))
+        };
+        self.devices
+            .iter()
+            .zip(&self.outputs)
+            .filter_map(failed)
+            .collect()
+    }
 }
 
 impl Drop for Engine {
@@ -108,30 +159,123 @@ impl Drop for Engine {
     }
 }
 
-fn lock(frame: &Mutex<Frame>) -> MutexGuard<'_, Frame> {
-    frame.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a writing thread has to do. Colours that were not sent in time are
+/// replaced by newer ones.
+#[derive(Default)]
+struct Job {
+    colors: Option<Vec<Rgb>>,
+    stop: bool,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+struct Output {
+    job: Mutex<Job>,
+    changed: Condvar,
+}
+
+impl Output {
+    fn update(&self, change: impl FnOnce(&mut Job)) {
+        change(&mut lock(&self.job));
+        self.changed.notify_one();
+    }
+
+    /// Sleeps until there is something to send. None means stop.
+    fn next(&self) -> Option<Vec<Rgb>> {
+        let mut job = lock(&self.job);
+        loop {
+            if let Some(colors) = job.colors.take() {
+                return Some(colors);
+            }
+            if job.stop {
+                return None;
+            }
+            job = self
+                .changed
+                .wait(job)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Sleeps for `pause`, less if the engine stops.
+    fn rest(&self, pause: Duration) {
+        let _ = self
+            .changed
+            .wait_timeout_while(lock(&self.job), pause, |job| !job.stop);
+    }
+}
+
+fn write_colors(mut device: Box<dyn Device>, output: &Output) {
+    while let Some(colors) = output.next() {
+        let result = device.apply(&colors);
+        let mut job = lock(&output.job);
+        job.error = result.err().map(|e| e.to_string());
+        let failed = job.error.is_some();
+        let stop = job.stop;
+        if failed && !stop && job.colors.is_none() {
+            // Static lighting sends nothing new, so this frame must be tried again.
+            job.colors = Some(colors);
+        }
+        drop(job);
+        if failed && stop {
+            return;
+        }
+        let pause = if failed { RETRY } else { device.min_interval() };
+        if !pause.is_zero() {
+            output.rest(pause);
+        }
+    }
 }
 
 struct Slot {
-    device: Box<dyn Device>,
+    info: DeviceInfo,
     phase: f32,
     sent: Vec<Rgb>,
+    output: Arc<Output>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Slot {
+    fn new(device: Box<dyn Device>) -> Self {
+        let info = device.info().clone();
+        let output = Arc::new(Output::default());
+        let shared = Arc::clone(&output);
+        let thread = std::thread::Builder::new()
+            .name(format!("prism-{}", info.id))
+            .spawn(move || write_colors(device, &shared))
+            .expect("the writing thread must start");
+        Self {
+            info,
+            phase: 0.0,
+            sent: Vec::new(),
+            output,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Slot {
+    /// Returns once the last colours are sent and the device is closed.
+    fn drop(&mut self) {
+        self.output.update(|job| job.stop = true);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 fn run(
-    devices: Vec<Box<dyn Device>>,
+    mut slots: Vec<Slot>,
     mut state: LightingState,
     commands: mpsc::Receiver<Command>,
     frame: Arc<Mutex<Frame>>,
 ) {
-    let mut slots: Vec<Slot> = devices
-        .into_iter()
-        .map(|device| Slot {
-            device,
-            phase: 0.0,
-            sent: Vec::new(),
-        })
-        .collect();
+    let mut shared_phase = 0.0;
+    let mut listener: Option<Listener> = None;
     let mut last = Instant::now();
 
     loop {
@@ -140,7 +284,17 @@ fn run(
         let elapsed = (now - last).min(FRAME * 2).as_secs_f32();
         last = now;
 
-        let animated = render(&mut slots, &state, elapsed, &frame);
+        // Sound is only captured while a visible effect needs it.
+        let music = slots
+            .iter()
+            .any(|slot| state.lighting_for(&slot.info.id).follows_music());
+        if music != listener.is_some() {
+            listener = music.then(Listener::start);
+        }
+        let sound = listener.as_ref().map(Listener::levels).unwrap_or_default();
+
+        advance(&mut shared_phase, &state.shared, elapsed);
+        let animated = render(&mut slots, &state, shared_phase, elapsed, &sound, &frame);
 
         let first = if animated {
             match commands.recv_timeout(FRAME.saturating_sub(now.elapsed())) {
@@ -164,28 +318,40 @@ fn run(
     }
 }
 
+fn advance(phase: &mut f32, lighting: &Lighting, elapsed: f32) {
+    *phase = (*phase + elapsed * lighting.frequency()) % PHASE_CYCLES;
+}
+
 /// Renders every device and returns whether another frame is needed.
-fn render(slots: &mut [Slot], state: &LightingState, elapsed: f32, frame: &Mutex<Frame>) -> bool {
+fn render(
+    slots: &mut [Slot],
+    state: &LightingState,
+    shared_phase: f32,
+    elapsed: f32,
+    sound: &Levels,
+    frame: &Mutex<Frame>,
+) -> bool {
     let mut animated = false;
     for slot in slots {
-        let info = slot.device.info();
-        let lighting = state.lighting_for(&info.id);
+        let lighting = state.lighting_for(&slot.info.id);
         animated |= lighting.is_animated();
-        slot.phase = (slot.phase + elapsed * lighting.frequency()).fract();
+        if state.overrides.contains_key(&slot.info.id) {
+            advance(&mut slot.phase, &lighting, elapsed);
+        } else {
+            // Devices that share their lighting always move together.
+            slot.phase = shared_phase;
+        }
 
-        let count = info.led_count();
+        let count = state.led_count(&slot.info);
         let colors: Vec<Rgb> = (0..count)
-            .map(|i| lighting.sample(slot.phase, i as f32 / count as f32))
+            .map(|i| lighting.sample(slot.phase, i as f32 / count as f32, sound))
             .collect();
         if colors == slot.sent {
             continue;
         }
-        let id = info.id.clone();
-        // A failed write is not recorded, so the next render tries it again.
-        if slot.device.apply(&colors).is_ok() {
-            slot.sent.clone_from(&colors);
-            lock(frame).insert(id, colors);
-        }
+        slot.output.update(|job| job.colors = Some(colors.clone()));
+        lock(frame).insert(slot.info.id.clone(), colors.clone());
+        slot.sent = colors;
     }
     animated
 }
@@ -199,6 +365,8 @@ mod tests {
     struct Probe {
         info: DeviceInfo,
         writes: Arc<AtomicUsize>,
+        /// Writes that fail before the first success.
+        failures: usize,
     }
 
     impl Device for Probe {
@@ -206,13 +374,20 @@ mod tests {
             &self.info
         }
         fn apply(&mut self, colors: &[Rgb]) -> Result<(), DeviceError> {
-            assert_eq!(colors.len(), 4);
-            self.writes.fetch_add(1, Ordering::SeqCst);
+            assert!(colors.len() <= 4);
+            let write = self.writes.fetch_add(1, Ordering::SeqCst);
+            if write < self.failures {
+                return Err(DeviceError::Io("unplugged".into()));
+            }
             Ok(())
         }
     }
 
     fn probe(id: &str) -> (Box<dyn Device>, Arc<AtomicUsize>) {
+        failing_probe(id, 0)
+    }
+
+    fn failing_probe(id: &str, failures: usize) -> (Box<dyn Device>, Arc<AtomicUsize>) {
         let writes = Arc::new(AtomicUsize::new(0));
         let device = Probe {
             info: DeviceInfo {
@@ -223,9 +398,11 @@ mod tests {
                     name: "Main".into(),
                     leds: 4,
                 }],
+                max_leds: Some(4),
                 simulated: true,
             },
             writes: Arc::clone(&writes),
+            failures,
         };
         (Box::new(device), writes)
     }
@@ -236,6 +413,7 @@ mod tests {
             color,
             brightness: 1.0,
             speed: 0.5,
+            ..Default::default()
         }
     }
 
@@ -291,5 +469,48 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         drop(engine);
+    }
+
+    #[test]
+    fn a_failed_write_is_reported_then_tried_again() {
+        let (device, writes) = failing_probe("a", 1);
+        let state = LightingState {
+            shared: solid(Rgb::new(1, 2, 3)),
+            ..Default::default()
+        };
+        let engine = Engine::start(vec![device], state);
+        let deadline = Instant::now() + RETRY * 3;
+        let mut reported = false;
+        while writes.load(Ordering::SeqCst) < 2 || !engine.failures().is_empty() {
+            reported |= !engine.failures().is_empty();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(reported);
+    }
+
+    #[test]
+    fn the_user_chooses_how_many_leds_a_strip_has() {
+        let mut state = LightingState::default();
+        state.led_counts.insert("a".into(), 3);
+        state.led_counts.insert("b".into(), 900);
+        let engine = Engine::start(vec![probe("a").0, probe("b").0], state);
+        wait_for(&engine, |f| {
+            f.get("a").map(Vec::len) == Some(3) && f.get("b").map(Vec::len) == Some(4)
+        });
+    }
+
+    #[test]
+    fn custom_modes_need_a_name() {
+        let mode = |name: &str| CustomMode {
+            name: name.into(),
+            lighting: Lighting::default(),
+        };
+        let state = LightingState {
+            modes: vec![mode("  Night  "), mode("  ")],
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(state.modes, [mode("Night")]);
     }
 }
