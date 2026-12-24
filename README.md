@@ -2,8 +2,8 @@
 
 One Windows app for every RGB light in a gaming PC: same colors everywhere, low memory use, no vendor suites.
 
-> **Early development.** The hardware drivers are new and still being tried on real PCs. Close other lighting
-> software first: two programs driving the same lights undo each other.
+> **Early development.** The drivers work on the PC they were made for; other models of the same families are still
+> to be confirmed. Close other lighting software first: two programs driving the same lights undo each other.
 
 ## Status
 
@@ -12,13 +12,13 @@ One Windows app for every RGB light in a gaming PC: same colors everywhere, low 
 | Synchronized effects, palettes, your own saved modes | Working |
 | Effects that follow the sound your PC plays | Working |
 | Tray mode that frees the window's memory | Working |
-| ASUS Aura USB motherboards, with their 12 V and ARGB headers | New, to be confirmed on hardware |
-| Ducky One 2 RGB, One 2 RGB TKL, Shine 7 | New, to be confirmed on hardware |
-| SteelSeries QcK Prism cloth mouse mats | New, to be confirmed on hardware |
-| Gigabyte AORUS RTX 3070 Ti MASTER | New, to be confirmed on hardware |
-| Gigabyte AORUS Liquid Cooler 240, 280, 360 | New, to be confirmed on hardware |
-| Alienware AW2521HF and AW2521HFL monitors | New, to be confirmed on hardware |
-| Corsair Vengeance RGB Pro and Pro SL DDR4 memory, on AMD boards | New, to be confirmed on hardware. Prism offers to install the [PawnIO](https://pawnio.eu) driver it needs |
+| ASUS Aura USB motherboards, with their 12 V and ARGB headers | Working |
+| Ducky One 2 RGB, One 2 RGB TKL, Shine 7 | Working |
+| SteelSeries QcK Prism cloth mouse mats | Working |
+| Gigabyte AORUS RTX 3070 Ti MASTER | Working |
+| Gigabyte AORUS Liquid Cooler 240, 280, 360 | Working |
+| Alienware AW2521HF and AW2521HFL monitors | Working |
+| Corsair Vengeance RGB Pro and Pro SL DDR4 memory, on AMD boards | Working. Prism offers to install the [PawnIO](https://pawnio.eu) driver it needs |
 | Logitech mice | Planned |
 | Built-in updates | Planned |
 | Home Assistant through MQTT | Planned |
