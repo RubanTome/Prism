@@ -1,0 +1,31 @@
+name: Installer
+
+# Installs Prism for real, which needs a computer that can be thrown away.
+on:
+  pull_request:
+    paths: ["src-tauri/**", "scripts/test-installer.ps1", ".github/workflows/installer.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    name: Installer
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - run: npm run tauri build
+      - run: ./scripts/test-installer.ps1
+        shell: pwsh

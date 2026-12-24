@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod memory;
 mod store;
 mod system;
 mod tray;
@@ -12,7 +13,10 @@ use prism_core::{
     DeviceInfo, Engine, LightingState, Provider,
 };
 use serde::Serialize;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::{
+    process::ExitCode,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 use store::Store;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow, WebviewWindowBuilder};
 
@@ -117,16 +121,12 @@ async fn detect_devices(prism: State<'_, Prism>) -> Result<Vec<DeviceInfo>, ()> 
     Ok(prism.read(|engine| engine.devices().to_vec()))
 }
 
+/// Asks for administrator rights, then starts again with the memory lights.
 #[tauri::command]
-async fn restart_as_admin(app: AppHandle) -> Result<(), String> {
-    system::start_as_admin()?;
+async fn enable_memory(app: AppHandle) -> Result<(), String> {
+    system::restart_for_memory()?;
     app.exit(0);
     Ok(())
-}
-
-#[tauri::command]
-async fn open_pawnio_page() -> Result<(), String> {
-    system::open_page("https://pawnio.eu")
 }
 
 fn toggle_power(app: &AppHandle) {
@@ -159,16 +159,32 @@ fn set_taskbar_icon(window: &WebviewWindow) {
     }
 }
 
-fn main() {
-    system::wait_for_previous();
+fn main() -> ExitCode {
+    let asked = |argument: &str| std::env::args().any(|a| a == argument);
+    if asked(memory::STATUS) {
+        return memory::status();
+    }
+    let replacing = system::wait_for_previous();
+    let mut setup = Ok(());
+    if asked(memory::SETUP) {
+        setup = memory::setup();
+        // The installer only wants the setup, the Hardware page also wants Prism.
+        if !replacing {
+            return setup.map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS);
+        }
+    } else if memory::hand_over() {
+        return ExitCode::SUCCESS;
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_window(app)
         }))
-        .setup(|app| {
+        .setup(move |app| {
             let store = Store::open(app.path().app_config_dir()?);
             let lighting = store.load();
-            let (engine, notes) = start_engine(lighting.clone());
+            let (engine, mut notes) = start_engine(lighting.clone());
+            notes.extend(setup.err().map(|e| format!("Memory setup: {e}")));
             app.manage(Prism {
                 engine: Mutex::new(Some(engine)),
                 detecting: Mutex::new(()),
@@ -188,8 +204,7 @@ fn main() {
             get_frame,
             scan_hardware,
             detect_devices,
-            restart_as_admin,
-            open_pawnio_page
+            enable_memory
         ])
         .build(tauri::generate_context!())
         .expect("Prism could not start")
@@ -205,4 +220,5 @@ fn main() {
             }
             _ => {}
         });
+    ExitCode::SUCCESS
 }

@@ -18,7 +18,7 @@ One Windows app for every RGB light in a gaming PC: same colors everywhere, low 
 | Gigabyte AORUS RTX 3070 Ti MASTER | New, to be confirmed on hardware |
 | Gigabyte AORUS Liquid Cooler 240, 280, 360 | New, to be confirmed on hardware |
 | Alienware AW2521HF and AW2521HFL monitors | New, to be confirmed on hardware |
-| Corsair Vengeance RGB Pro and Pro SL DDR4 memory, on AMD boards | New, to be confirmed on hardware. Needs [PawnIO](https://pawnio.eu) and administrator rights |
+| Corsair Vengeance RGB Pro and Pro SL DDR4 memory, on AMD boards | New, to be confirmed on hardware. Prism offers to install the [PawnIO](https://pawnio.eu) driver it needs |
 | Logitech mice | Planned |
 | Built-in updates | Planned |
 | Home Assistant through MQTT | Planned |

@@ -32,8 +32,9 @@
     "category": "Utility",
     "copyright": "Prism contributors, GPL-3.0-or-later",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
+    "resources": { "pawnio/PawnIO_setup.exe": "PawnIO_setup.exe" },
     "windows": {
-      "nsis": { "installMode": "currentUser", "languages": ["English", "French"], "installerHooks": "installer.nsh" }
+      "nsis": { "installMode": "perMachine", "languages": ["English", "French"], "installerHooks": "installer.nsh" }
     }
   }
 }
