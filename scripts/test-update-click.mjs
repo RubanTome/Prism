@@ -1,6 +1,6 @@
 // Clicks "Update" in a running Prism, as a user would, then waits for one outcome:
 // "refused" when Prism must say no, "accepted" when it must close to install.
-// Prism must run with --remote-debugging-port=9222 given to its WebView.
+// The window of Prism must accept --remote-debugging-port=9222.
 const [expected] = process.argv.slice(2);
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -24,16 +24,18 @@ await new Promise((resolve, reject) => {
 let closed = false;
 socket.onclose = () => (closed = true);
 
+const waiting = new Map();
+socket.onmessage = ({ data }) => {
+  const { id, result } = JSON.parse(data);
+  waiting.get(id)?.(result.result.value);
+  waiting.delete(id);
+};
 let id = 0;
 const run = (expression) =>
   new Promise((resolve, reject) => {
-    const request = ++id;
+    waiting.set(++id, resolve);
     setTimeout(() => reject(new Error("no answer")), 2000);
-    socket.addEventListener("message", ({ data }) => {
-      const answer = JSON.parse(data);
-      if (answer.id === request) resolve(answer.result.result.value);
-    });
-    socket.send(JSON.stringify({ id: request, method: "Runtime.evaluate", params: { expression } }));
+    socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression } }));
   });
 
 const notice = () => run(`document.querySelector(".notice")?.innerText`);

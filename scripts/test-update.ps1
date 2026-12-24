@@ -23,9 +23,13 @@ npx tauri signer generate --ci --force --password test --write-keys $key | Out-N
 Confirm-Exit "a test key is created"
 
 # The same Prism, but older, and looking for updates on this computer.
+# Its window can be driven: WebView2 ignores the usual variable for administrators.
 $config = "$env:RUNNER_TEMP\old.json"
+$window = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json -AsHashtable).app.windows[0]
+$window.additionalBrowserArgs = "--remote-debugging-port=9222"
 @{
     version = "0.0.1"
+    app = @{ windows = @($window) }
     plugins = @{ updater = @{
         pubkey = (Get-Content "$key.pub" -Raw).Trim()
         endpoints = @("$address/latest.json")
@@ -44,7 +48,6 @@ Start-Process "$bundle/Prism_0.0.1_x64-setup.exe" -ArgumentList "/S" -Wait
 Confirm-That "the old version is installed" ((Get-Installed) -eq "0.0.1")
 
 $server = Start-Process python -ArgumentList "-m", "http.server", "8123", "--bind", "127.0.0.1", "--directory", $bundle -PassThru
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
 try {
     # Someone changes the installer after it was signed.
     Copy-Item $new "$new.good"
