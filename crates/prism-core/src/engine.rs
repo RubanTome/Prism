@@ -5,7 +5,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -18,6 +18,10 @@ const FIRST_RETRY: Duration = Duration::from_millis(50);
 const LAST_RETRY: Duration = Duration::from_secs(2);
 /// Fewer failures in a row are not worth telling the user about.
 const REPORTED_FAILURES: u32 = 3;
+/// Longest delay the user can give a device.
+const MAX_DELAY_MS: u32 = 1000;
+/// A device slower than this does not hold the others back any further.
+const MAX_LAG: Duration = Duration::from_millis(300);
 const MAX_NAME: usize = 40;
 
 /// Lighting the user saved under a name.
@@ -40,6 +44,9 @@ pub struct LightingState {
     pub led_counts: BTreeMap<String, usize>,
     /// Device id to its channel order, for the devices that need another one.
     pub color_orders: BTreeMap<String, ColorOrder>,
+    /// Device id to extra milliseconds before it shows a colour, for the devices
+    /// that are ahead of the others.
+    pub delays: BTreeMap<String, u32>,
     pub modes: Vec<CustomMode>,
 }
 
@@ -51,6 +58,7 @@ impl Default for LightingState {
             overrides: BTreeMap::new(),
             led_counts: BTreeMap::new(),
             color_orders: BTreeMap::new(),
+            delays: BTreeMap::new(),
             modes: Vec::new(),
         }
     }
@@ -63,6 +71,9 @@ impl LightingState {
             .into_iter()
             .map(|(id, lighting)| (id, lighting.sanitized()))
             .collect();
+        for delay in self.delays.values_mut() {
+            *delay = (*delay).min(MAX_DELAY_MS);
+        }
         for mode in &mut self.modes {
             mode.name = mode.name.trim().chars().take(MAX_NAME).collect();
             mode.lighting = mode.lighting.clone().sanitized();
@@ -143,6 +154,20 @@ impl Engine {
         lock(&self.frame).clone()
     }
 
+    /// How long each device takes to receive its colours, for the hardware report.
+    pub fn timings(&self) -> Vec<String> {
+        self.devices
+            .iter()
+            .zip(&self.outputs)
+            .filter(|(info, _)| !info.simulated)
+            .map(|(info, output)| {
+                let job = lock(&output.job);
+                let (lag, hold) = (job.lag.as_millis(), job.hold.as_millis());
+                format!("{}: colors take {lag} ms, held back {hold} ms", info.name)
+            })
+            .collect()
+    }
+
     /// Devices that keep failing, with the reason.
     pub fn failures(&self) -> Vec<String> {
         let failed = |(info, output): (&DeviceInfo, &Arc<Output>)| {
@@ -170,13 +195,29 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What a writing thread has to do. Colours that were not sent in time are
-/// replaced by newer ones.
+/// What a writing thread has to do.
 #[derive(Default)]
 struct Job {
-    colors: Option<Vec<Rgb>>,
+    /// Colours with the time to send them, oldest first. Colours that were not
+    /// sent before newer ones are due are skipped.
+    colors: VecDeque<(Instant, Vec<Rgb>)>,
     stop: bool,
     error: Option<String>,
+    /// Usual time between the moment colours are due and the end of their write.
+    lag: Duration,
+    /// Time the last colours were held back, so slower devices can catch up.
+    hold: Duration,
+}
+
+impl Job {
+    /// The newest colours that are due, and since when.
+    fn take_due(&mut self, now: Instant) -> Option<(Instant, Vec<Rgb>)> {
+        let mut newest = None;
+        while self.colors.front().is_some_and(|(due, _)| *due <= now) {
+            newest = self.colors.pop_front();
+        }
+        newest
+    }
 }
 
 #[derive(Default)]
@@ -192,19 +233,30 @@ impl Output {
     }
 
     /// Sleeps until there is something to send. None means stop.
-    fn next(&self) -> Option<Vec<Rgb>> {
+    fn next(&self) -> Option<(Instant, Vec<Rgb>)> {
         let mut job = lock(&self.job);
         loop {
-            if let Some(colors) = job.colors.take() {
+            if job.stop {
+                // The last colours still go out, without waiting.
+                return job.colors.drain(..).next_back();
+            }
+            let now = Instant::now();
+            if let Some(colors) = job.take_due(now) {
                 return Some(colors);
             }
-            if job.stop {
-                return None;
-            }
-            job = self
-                .changed
-                .wait(job)
-                .unwrap_or_else(PoisonError::into_inner);
+            let due = job.colors.front().map(|(due, _)| *due);
+            job = match due {
+                Some(due) => {
+                    self.changed
+                        .wait_timeout(job, due - now)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+                None => self
+                    .changed
+                    .wait(job)
+                    .unwrap_or_else(PoisonError::into_inner),
+            };
         }
     }
 
@@ -218,7 +270,7 @@ impl Output {
 
 fn write_colors(mut device: Box<dyn Device>, output: &Output) {
     let mut failures: u32 = 0;
-    while let Some(colors) = output.next() {
+    while let Some((due, colors)) = output.next() {
         let result = device.apply(&colors);
         let failed = result.is_err();
         failures = if failed {
@@ -227,14 +279,18 @@ fn write_colors(mut device: Box<dyn Device>, output: &Output) {
             0
         };
         let mut job = lock(&output.job);
+        if !failed {
+            let lag = due.elapsed().min(MAX_LAG);
+            job.lag = (job.lag * 7 + lag) / 8;
+        }
         job.error = result
             .err()
             .filter(|_| failures >= REPORTED_FAILURES)
             .map(|e| e.to_string());
         let stop = job.stop;
-        if failed && !stop && job.colors.is_none() {
+        if failed && !stop && job.colors.is_empty() {
             // Static lighting sends nothing new, so this frame must be tried again.
-            job.colors = Some(colors);
+            job.colors.push_back((Instant::now(), colors));
         }
         drop(job);
         if failed && stop {
@@ -358,6 +414,13 @@ fn render(
     frame: &Mutex<Frame>,
 ) -> bool {
     let mut animated = false;
+    let now = Instant::now();
+    // Every device aims for the moment the slowest one is ready.
+    let slowest = slots
+        .iter()
+        .map(|slot| lock(&slot.output.job).lag)
+        .max()
+        .unwrap_or_default();
     for slot in slots {
         let lighting = state.lighting_for(&slot.info.id);
         animated |= lighting.is_animated();
@@ -381,8 +444,17 @@ fn render(
         if arranged == slot.sent {
             continue;
         }
-        slot.output
-            .update(|job| job.colors = Some(arranged.clone()));
+        let delay = state.delays.get(&slot.info.id).copied().unwrap_or_default();
+        let delay = Duration::from_millis(delay.into());
+        slot.output.update(|job| {
+            job.hold = slowest.saturating_sub(job.lag) + delay;
+            let due = now + job.hold;
+            // A shorter delay replaces the colours that would now come too late.
+            while job.colors.back().is_some_and(|(last, _)| *last > due) {
+                job.colors.pop_back();
+            }
+            job.colors.push_back((due, arranged.clone()));
+        });
         // The window shows the colours people should see, whatever the order.
         lock(frame).insert(slot.info.id.clone(), colors);
         slot.sent = arranged;
@@ -399,6 +471,9 @@ mod tests {
     struct Probe {
         info: DeviceInfo,
         writes: Arc<AtomicUsize>,
+        /// Time a write takes.
+        cost: Duration,
+        log: Arc<Mutex<Vec<(Instant, Rgb)>>>,
         /// Writes that fail before the first success.
         failures: usize,
     }
@@ -413,8 +488,95 @@ mod tests {
             if write < self.failures {
                 return Err(DeviceError::Io("unplugged".into()));
             }
+            std::thread::sleep(self.cost);
+            lock(&self.log).push((Instant::now(), colors[0]));
             Ok(())
         }
+    }
+
+    /// When a device finished showing each colour.
+    type Log = Arc<Mutex<Vec<(Instant, Rgb)>>>;
+
+    fn timed_probe(id: &str, cost_ms: u64) -> (Box<dyn Device>, Log) {
+        let log = Log::default();
+        let device = Probe {
+            info: probe(id).0.info().clone(),
+            writes: Arc::default(),
+            cost: Duration::from_millis(cost_ms),
+            log: Arc::clone(&log),
+            failures: 0,
+        };
+        (Box::new(device), log)
+    }
+
+    /// Mean time by which `b` shows the same colours after `a`, in milliseconds.
+    fn offset(a: &Log, b: &Log) -> f64 {
+        let (a, b) = (lock(a), lock(b));
+        // The start is left out: the times are still being learned.
+        let gaps: Vec<f64> = (a.iter().skip(a.len() / 2))
+            .filter_map(|(at, color)| {
+                let (other, _) = b.iter().rev().find(|(_, c)| c == color)?;
+                let late = other.saturating_duration_since(*at).as_secs_f64();
+                let early = at.saturating_duration_since(*other).as_secs_f64();
+                Some((late - early) * 1000.0)
+            })
+            .collect();
+        assert!(gaps.len() >= 5, "only {} common colours", gaps.len());
+        gaps.iter().sum::<f64>() / gaps.len() as f64
+    }
+
+    /// Runs a moving effect on an instant device and on a slow one.
+    fn offset_with(delays: &[(&str, u32)]) -> f64 {
+        let (fast, fast_log) = timed_probe("fast", 0);
+        let (slow, slow_log) = timed_probe("slow", 100);
+        let state = LightingState {
+            shared: Lighting {
+                effect: Effect::Cycle,
+                ..Default::default()
+            },
+            delays: delays.iter().map(|(id, ms)| ((*id).into(), *ms)).collect(),
+            ..Default::default()
+        };
+        let engine = Engine::start(vec![fast, slow], state);
+        std::thread::sleep(Duration::from_secs(3));
+        drop(engine);
+        offset(&slow_log, &fast_log)
+    }
+
+    #[test]
+    fn a_fast_device_waits_for_a_slow_one() {
+        // Without waiting, the fast device would be about 100 ms ahead.
+        let ahead = offset_with(&[]);
+        assert!(ahead.abs() < 50.0, "{ahead} ms apart");
+    }
+
+    #[test]
+    fn the_user_can_hold_a_device_back() {
+        let behind = offset_with(&[("fast", 300)]);
+        assert!((behind - 300.0).abs() < 80.0, "{behind} ms apart");
+    }
+
+    #[test]
+    fn delays_are_limited() {
+        let mut state = LightingState::default();
+        state.delays.insert("a".into(), 60_000);
+        assert_eq!(state.sanitized().delays["a"], MAX_DELAY_MS);
+    }
+
+    #[test]
+    fn stopping_sends_the_last_colors_at_once() {
+        let (device, log) = timed_probe("a", 0);
+        let state = LightingState {
+            shared: solid(Rgb::new(1, 2, 3)),
+            delays: [("a".into(), MAX_DELAY_MS)].into(),
+            ..Default::default()
+        };
+        let engine = Engine::start(vec![device], state);
+        wait_for(&engine, |f| f.contains_key("a"));
+        let start = Instant::now();
+        drop(engine);
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert_eq!(lock(&log)[0].1, Rgb::new(1, 2, 3));
     }
 
     fn probe(id: &str) -> (Box<dyn Device>, Arc<AtomicUsize>) {
@@ -436,6 +598,8 @@ mod tests {
                 simulated: true,
             },
             writes: Arc::clone(&writes),
+            cost: Duration::ZERO,
+            log: Arc::default(),
             failures,
         };
         (Box::new(device), writes)

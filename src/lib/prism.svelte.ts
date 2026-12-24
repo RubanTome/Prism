@@ -17,6 +17,7 @@ class Prism {
     overrides: {},
     led_counts: {},
     color_orders: {},
+    delays: {},
     modes: [],
   });
   /** Id of the device being edited, or null for all of them. */
@@ -95,6 +96,12 @@ class Prism {
   setColorOrder(id: string, order: ColorOrder) {
     if (order === "rgb") delete this.lighting.color_orders[id];
     else this.lighting.color_orders[id] = order;
+    this.#send();
+  }
+
+  setDelay(id: string, delay: number) {
+    if (delay) this.lighting.delays[id] = delay;
+    else delete this.lighting.delays[id];
     this.#send();
   }
 
