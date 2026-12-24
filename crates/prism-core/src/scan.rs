@@ -4,6 +4,7 @@
 //! only repeats what they noted. Serial numbers are left out on
 //! purpose, because reports are meant to be shared.
 
+use crate::drivers::{corsair_ram, smbus::Access};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -11,6 +12,8 @@ pub struct HardwareReport {
     pub motherboard: Option<String>,
     pub graphics: Vec<GraphicsCard>,
     pub memory: Vec<MemoryModule>,
+    /// What the lights of the memory still need, when a driver exists for them.
+    pub memory_access: Option<Access>,
     pub usb: Vec<UsbDevice>,
     /// What each driver found or why it gave up, in English.
     pub drivers: Vec<String>,
@@ -34,6 +37,8 @@ pub struct MemoryModule {
     pub part: String,
     /// The lighting family of this part, when Prism knows it has lights.
     pub family: Option<&'static str>,
+    /// Whether a driver exists for this part.
+    pub supported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -119,6 +124,7 @@ fn memory_modules(mut table: &[u8]) -> Vec<MemoryModule> {
             modules.push(MemoryModule {
                 maker: text(MAKER).unwrap_or_default(),
                 family: memory_family(&part),
+                supported: corsair_ram::is_supported(&part),
                 part,
             });
         }
@@ -139,6 +145,14 @@ const RIVALS: [(&str, &str); 9] = [
     ("icue.exe", "Corsair iCUE"),
     ("steelseriesgg.exe", "SteelSeries GG"),
 ];
+
+/// The memory sticks of this computer, or none when the firmware hides them.
+#[cfg(windows)]
+pub fn memory() -> Vec<MemoryModule> {
+    system::firmware_tables()
+        .map(|tables| memory_modules(&tables))
+        .unwrap_or_default()
+}
 
 /// Name of the motherboard, as its manufacturer wrote it.
 #[cfg(windows)]
@@ -169,6 +183,9 @@ pub fn scan() -> HardwareReport {
     match system::firmware_tables() {
         Ok(tables) => report.memory = memory_modules(&tables),
         Err(e) => report.problems.push(format!("Memory: {e}")),
+    }
+    if report.memory.iter().any(|stick| stick.supported) {
+        report.memory_access = Some(crate::drivers::smbus::access());
     }
     match system::processes() {
         Ok(running) => {
@@ -367,7 +384,9 @@ mod tests {
         assert_eq!(found[0].maker, "Corsair");
         assert_eq!(found[0].part, "CMW16GX4M2C3200C16");
         assert_eq!(found[0].family, Some("Corsair Vengeance RGB Pro"));
+        assert!(found[0].supported);
         assert_eq!(found[1].family, None);
+        assert!(!found[1].supported);
         assert!(!format!("{found:?}").contains("SECRET"));
     }
 

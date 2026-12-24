@@ -6,8 +6,10 @@
 pub mod alienware;
 pub mod aorus_cooler;
 pub mod aura;
+pub mod corsair_ram;
 pub mod ducky;
 pub mod hid;
+pub mod smbus;
 pub mod steelseries;
 
 #[cfg(windows)]
@@ -32,6 +34,7 @@ pub fn detect() -> Detection {
         #[cfg(windows)]
         Box::new(gigabyte_gpu::GigabyteGpu),
         Box::new(aorus_cooler::AorusCooler),
+        Box::new(corsair_ram::CorsairRam),
         Box::new(ducky::Ducky),
         Box::new(steelseries::SteelSeries),
         Box::new(alienware::Alienware),
