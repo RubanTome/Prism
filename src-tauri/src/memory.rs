@@ -1,0 +1,180 @@
+//! Sets up what the lights of the memory need: the PawnIO driver, and a way
+//! to start Prism with administrator rights without a question each time.
+
+use crate::system;
+use prism_core::{
+    drivers::smbus::{self, Access},
+    scan,
+};
+use std::{
+    fs,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+};
+
+/// Tells the installer what `status` found, through the exit code.
+pub const STATUS: &str = "--memory-status";
+pub const SETUP: &str = "--setup-memory";
+/// Set by the scheduled task, so that Prism never starts itself in a loop.
+const FROM_TASK: &str = "--from-task";
+
+const NOT_CONCERNED: u8 = 0;
+const DRIVER_MISSING: u8 = 10;
+const DRIVER_READY: u8 = 11;
+
+const TASK: &str = "Prism";
+const DRIVER_SETUP: &str = "PawnIO_setup.exe";
+const REBOOT_REQUIRED: i32 = 3010;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub fn status() -> ExitCode {
+    ExitCode::from(match needs() {
+        None => NOT_CONCERNED,
+        Some(Access::DriverMissing) => DRIVER_MISSING,
+        Some(_) => DRIVER_READY,
+    })
+}
+
+/// What is missing, or None when this computer has no such memory.
+fn needs() -> Option<Access> {
+    let concerned = scan::memory().iter().any(|stick| stick.supported);
+    concerned.then(smbus::access)
+}
+
+/// Installs the driver if it is missing, then the scheduled task.
+/// Needs administrator rights.
+pub fn setup() -> Result<(), String> {
+    let program = installed_program()?;
+    if smbus::access() == Access::DriverMissing {
+        install_driver(&program.with_file_name(DRIVER_SETUP))?;
+    }
+    create_task(&program)
+}
+
+/// The path of Prism, if only administrators can replace it. Anything else
+/// must not be started with their rights.
+fn installed_program() -> Result<PathBuf, String> {
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    let protected = smbus::program_files().is_some_and(|folder| program.starts_with(folder));
+    if protected {
+        Ok(program)
+    } else {
+        Err("Prism must be installed in Program Files".into())
+    }
+}
+
+fn install_driver(setup: &Path) -> Result<(), String> {
+    let status = Command::new(setup)
+        .args(["-install", "-silent"])
+        .status()
+        .map_err(|e| format!("PawnIO: {e}"))?;
+    match status.code() {
+        Some(0 | REBOOT_REQUIRED) => Ok(()),
+        code => Err(format!("PawnIO could not be installed ({code:?})")),
+    }
+}
+
+fn create_task(program: &Path) -> Result<(), String> {
+    let user = format!(
+        r"{}\{}",
+        std::env::var("USERDOMAIN").unwrap_or_default(),
+        std::env::var("USERNAME").unwrap_or_default()
+    );
+    // Written next to Prism, where only administrators can change it.
+    let file = program.with_file_name("task.xml");
+    let text = task(&user, &program.to_string_lossy());
+    let bytes: Vec<u8> = std::iter::once(0xFEFF)
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write(&file, bytes).map_err(|e| e.to_string())?;
+    let created = tasks(&["/create", "/f", "/tn", TASK, "/xml"], Some(&file));
+    let _ = fs::remove_file(&file);
+    created
+}
+
+/// Hands over to the scheduled task, which has administrator rights. Returns
+/// whether this process can stop.
+pub fn hand_over() -> bool {
+    needs() == Some(Access::AdminNeeded)
+        && !std::env::args().any(|a| a == FROM_TASK)
+        && installed_program().is_ok()
+        && tasks(&["/run", "/tn", TASK], None).is_ok()
+}
+
+fn tasks(arguments: &[&str], file: Option<&Path>) -> Result<(), String> {
+    let output = Command::new(system::schtasks()?)
+        .args(arguments)
+        .args(file)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+/// A task without a schedule, that this user can start at any time. Opening
+/// Prism again starts a second one, which shows the window of the first.
+fn task(user: &str, program: &str) -> String {
+    let (user, program) = (escape(user), escape(program));
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Starts Prism with the rights the memory lights need.</Description>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>"{program}"</Command>
+      <Arguments>{FROM_TASK}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#
+    )
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_with_special_characters_stay_valid_xml() {
+        let xml = task(r"PC\Tom & <Co>", r"C:\Program Files\Prism\prism.exe");
+        assert!(xml.contains(r"<UserId>PC\Tom &amp; &lt;Co&gt;</UserId>"));
+        assert!(xml.contains(r#"<Command>"C:\Program Files\Prism\prism.exe"</Command>"#));
+        assert!(xml.contains("<Arguments>--from-task</Arguments>"));
+    }
+
+    #[test]
+    fn a_program_anyone_can_replace_gets_no_rights() {
+        // Tests run from the build folder.
+        assert!(installed_program().is_err());
+        assert!(setup().is_err());
+        assert!(!hand_over());
+    }
+}

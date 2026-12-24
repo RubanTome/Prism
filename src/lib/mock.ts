@@ -70,8 +70,7 @@ export const mock: Backend = {
     problems: [],
   }),
   detect: async () => devices,
-  restartAsAdmin: async () => {},
-  openPawnioPage: async () => {},
+  enableMemory: async () => {},
   onLightingChanged: () => {},
   window: () => {},
 };

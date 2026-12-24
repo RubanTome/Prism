@@ -10,9 +10,8 @@ export interface Backend {
   scan(): Promise<HardwareReport>;
   /** Closes every device and searches again. */
   detect(): Promise<DeviceInfo[]>;
-  /** Both reject when Windows or the user refuses. */
-  restartAsAdmin(): Promise<void>;
-  openPawnioPage(): Promise<void>;
+  /** Restarts Prism with the memory lights. Rejects when the user refuses. */
+  enableMemory(): Promise<void>;
   onLightingChanged(handler: (lighting: LightingState) => void): void;
   window(action: "minimize" | "toggleMaximize" | "close"): void;
 }
@@ -23,8 +22,7 @@ const tauri: Backend = {
   frame: () => invoke("get_frame"),
   scan: () => invoke("scan_hardware"),
   detect: () => invoke("detect_devices"),
-  restartAsAdmin: () => invoke("restart_as_admin"),
-  openPawnioPage: () => invoke("open_pawnio_page"),
+  enableMemory: () => invoke("enable_memory"),
   onLightingChanged: (handler) => {
     void listen<LightingState>("lighting-changed", (event) => handler(event.payload));
   },

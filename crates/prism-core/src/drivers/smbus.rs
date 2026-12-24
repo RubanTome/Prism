@@ -1,6 +1,6 @@
 //! The memory bus (SMBus) of AMD chipsets, through the PawnIO driver.
 //!
-//! Prism only uses PawnIO when the user installed it. Module calls come from
+//! PawnIO is only installed when the user agreed to it. Module calls come from
 //! OpenRGB, i2c_smbus_pawnio, by Stephen Horvath (Steve-Tech).
 //! SPDX-License-Identifier: GPL-2.0-or-later
 
@@ -15,7 +15,7 @@ pub trait Smbus: Send {
 }
 
 #[cfg(windows)]
-pub use windows_bus::{access, open};
+pub use windows_bus::{access, open, program_files};
 
 /// What stands between Prism and the memory bus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -50,13 +50,16 @@ mod windows_bus {
         Win32::{
             Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0},
             System::{
+                Com::CoTaskMemFree,
                 LibraryLoader::{
                     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
                     LOAD_LIBRARY_SEARCH_SYSTEM32,
                 },
                 Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
             },
-            UI::Shell::IsUserAnAdmin,
+            UI::Shell::{
+                FOLDERID_ProgramFiles, IsUserAnAdmin, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+            },
         },
     };
 
@@ -84,13 +87,21 @@ mod windows_bus {
     /// Longest wait for another program to release the bus.
     const TURN_MS: u32 = 500;
 
-    /// The library PawnIO installs in Program Files, which only administrators
-    /// can change. No other folder is searched.
+    /// The folder of installed programs, which only administrators can change.
+    pub fn program_files() -> Option<PathBuf> {
+        // SAFETY: Windows allocates the text, which is freed once copied.
+        unsafe {
+            let path = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None).ok()?;
+            let copy = path.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(path.0 as *const c_void));
+            copy
+        }
+    }
+
+    /// The library PawnIO installs. No other folder is searched.
     fn library() -> Option<PathBuf> {
-        let folder =
-            std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles"))?;
-        let path = PathBuf::from(folder).join(r"PawnIO\PawnIOLib.dll");
-        (path.is_absolute() && path.is_file()).then_some(path)
+        let path = program_files()?.join(r"PawnIO\PawnIOLib.dll");
+        path.is_file().then_some(path)
     }
 
     /// Looks without touching the bus.

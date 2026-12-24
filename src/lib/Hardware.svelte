@@ -35,12 +35,12 @@
     }
   }
 
-  /** Windows explains why it failed, usually because the user said no. */
-  async function attempt(action: () => Promise<void>) {
+  async function enableMemory() {
     message = "";
     try {
-      await action();
+      await prism.backend.enableMemory();
     } catch (error) {
+      // Windows explains why, usually because the user said no.
       message = String(error);
     }
   }
@@ -91,12 +91,9 @@
             </li>
           {:else}<li>{t.none}</li>{/each}
         </ul>
-        {#if report.memory_access === "driverMissing"}
-          <p class="soft">{t.memoryDriver}</p>
-          <button class="step" onclick={() => attempt(prism.backend.openPawnioPage)}>{t.openPawnio}</button>
-        {:else if report.memory_access === "adminNeeded"}
-          <p class="soft">{t.memoryAdmin}</p>
-          <button class="step" onclick={() => attempt(prism.backend.restartAsAdmin)}>{t.restartAsAdmin}</button>
+        {#if report.memory_access && !memoryReady}
+          <p class="soft">{report.memory_access === "driverMissing" ? t.memoryDriver : t.memoryAdmin}</p>
+          <button class="step" onclick={enableMemory}>{t.enableMemory}</button>
         {/if}
       </div>
 
