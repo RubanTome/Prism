@@ -4,7 +4,7 @@
 //! by Adam Honse). SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::DeviceError;
-use std::{ffi::c_void, mem::transmute, ptr::null_mut};
+use std::{ffi::c_void, mem::transmute, ptr::null_mut, time::Duration};
 use windows::{
     core::{s, w},
     Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
@@ -38,6 +38,11 @@ struct I2cInfo {
 const VERSION: u32 = (3 << 16) | size_of::<I2cInfo>() as u32;
 /// The port lighting controllers are wired to.
 const LIGHTING_PORT: u8 = 1;
+
+/// The graphics driver and other programs share the bus, so a transfer fails
+/// now and then with a generic error.
+const ATTEMPTS: usize = 4;
+const ATTEMPT_GAP: Duration = Duration::from_millis(3);
 
 pub struct Gpu {
     handle: Handle,
@@ -139,14 +144,41 @@ impl Gpu {
             is_port_set: 1,
         };
         let mut unknown = 0;
-        // SAFETY: `info` points to `data`, which outlives the call.
-        check(unsafe { call(self.handle, &mut info, &mut unknown) })
+        insist(|| {
+            // SAFETY: `info` points to `data`, which outlives the call.
+            check(unsafe { call(self.handle, &mut info, &mut unknown) })
+        })
     }
+}
+
+fn insist(mut transfer: impl FnMut() -> Result<(), DeviceError>) -> Result<(), DeviceError> {
+    for _ in 1..ATTEMPTS {
+        if transfer().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(ATTEMPT_GAP);
+    }
+    transfer()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_bus_is_tried_again_but_not_forever() {
+        let mut calls = 0;
+        let mut fail_until = |success: usize| {
+            calls = 0;
+            let result = insist(|| {
+                calls += 1;
+                check(if calls < success { -1 } else { 0 })
+            });
+            (result.is_ok(), calls)
+        };
+        assert_eq!(fail_until(3), (true, 3));
+        assert_eq!(fail_until(99), (false, ATTEMPTS));
+    }
 
     #[test]
     fn the_structure_has_the_size_nvapi_expects() {

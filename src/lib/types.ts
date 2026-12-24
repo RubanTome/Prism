@@ -16,6 +16,7 @@ export type Effect =
   | "musicMeter";
 export type Source = "single" | "rainbow" | "palette";
 export type DeviceKind = "motherboard" | "memory" | "gpu" | "cooler" | "case" | "keyboard" | "mousepad" | "other";
+export type ColorOrder = "rgb" | "rbg" | "grb" | "gbr" | "brg" | "bgr";
 export type Frame = Record<string, Rgb[]>;
 
 export interface Lighting {
@@ -38,6 +39,7 @@ export interface LightingState {
   shared: Lighting;
   overrides: Record<string, Lighting>;
   led_counts: Record<string, number>;
+  color_orders: Record<string, ColorOrder>;
   modes: CustomMode[];
 }
 

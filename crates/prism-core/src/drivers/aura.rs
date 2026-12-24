@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{Device, DeviceError, DeviceInfo, DeviceKind, Provider, Rgb, Zone};
 use std::{
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Condvar, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -107,8 +107,9 @@ fn connect(hid: Box<dyn Hid>) -> Result<Connected, DeviceError> {
         channels = (0..argb_headers + u8::from(onboard > 0)).collect();
     }
     take_control(&*hid, &channels)?;
+    let note = format!("{note}, effect channels {channels:?}");
 
-    let bus = Arc::new(Mutex::new(hid));
+    let bus = Arc::new(Bus::new(hid));
     let mut devices: Vec<Box<dyn Device>> = Vec::new();
     if onboard > 0 {
         devices.push(Box::new(Channel {
@@ -221,10 +222,49 @@ fn take_control(hid: &dyn Hid, channels: &[u8]) -> Result<(), DeviceError> {
     Ok(())
 }
 
+/// Lets the channels write in the order they asked.
+///
+/// A plain mutex may keep serving the thread that just released it. With long
+/// strips the bus is always busy, and the onboard lights would lag behind.
+struct Bus {
+    hid: Mutex<Box<dyn Hid>>,
+    /// The next ticket to hand out, and the one being served.
+    tickets: Mutex<(u64, u64)>,
+    served: Condvar,
+}
+
+impl Bus {
+    fn new(hid: Box<dyn Hid>) -> Self {
+        Self {
+            hid: Mutex::new(hid),
+            tickets: Mutex::default(),
+            served: Condvar::new(),
+        }
+    }
+
+    fn in_turn<T>(&self, work: impl FnOnce(&dyn Hid) -> T) -> T {
+        let mut tickets = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
+        let mine = tickets.0;
+        tickets.0 += 1;
+        drop(
+            self.served
+                .wait_while(tickets, |(_, serving)| *serving != mine)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let result = work(&**self.hid.lock().unwrap_or_else(PoisonError::into_inner));
+        self.tickets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .1 += 1;
+        self.served.notify_all();
+        result
+    }
+}
+
 struct Channel {
     info: DeviceInfo,
     /// Every channel goes through the same USB interface.
-    bus: Arc<Mutex<Box<dyn Hid>>>,
+    bus: Arc<Bus>,
     channel: u8,
     /// LEDs covered by the last write.
     lit: usize,
@@ -240,16 +280,18 @@ impl Device for Channel {
         let mut padded = colors.to_vec();
         padded.resize(colors.len().max(self.lit), Rgb::BLACK);
 
-        let bus = self.bus.lock().unwrap_or_else(PoisonError::into_inner);
-        let packets = padded.chunks(LEDS_PER_PACKET);
-        let last = packets.len().saturating_sub(1);
-        for (i, leds) in packets.enumerate() {
-            let apply = if i == last { 0x80 } else { 0x00 };
-            let offset = (i * LEDS_PER_PACKET) as u8;
-            let mut bytes = vec![0x40, self.channel | apply, offset, leds.len() as u8];
-            bytes.extend(leds.iter().flat_map(|c| [c.r, c.g, c.b]));
-            bus.write(&packet(&bytes))?;
-        }
+        self.bus.in_turn(|hid| {
+            let packets = padded.chunks(LEDS_PER_PACKET);
+            let last = packets.len().saturating_sub(1);
+            for (i, leds) in packets.enumerate() {
+                let apply = if i == last { 0x80 } else { 0x00 };
+                let offset = (i * LEDS_PER_PACKET) as u8;
+                let mut bytes = vec![0x40, self.channel | apply, offset, leds.len() as u8];
+                bytes.extend(leds.iter().flat_map(|c| [c.r, c.g, c.b]));
+                hid.write(&packet(&bytes))?;
+            }
+            Ok::<_, DeviceError>(())
+        })?;
         self.lit = colors.len();
         Ok(())
     }
@@ -333,6 +375,54 @@ mod tests {
         let sent = hid.take();
         assert_eq!(sent[0][4], 4);
         assert_eq!(sent[0][5..17], [5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_busy_channel_does_not_hold_the_others_back() {
+        let hid = board();
+        let (mut devices, _) = connect(Box::new(hid.clone())).unwrap();
+        hid.take();
+        let mut onboard = devices.remove(0);
+        std::thread::scope(|scope| {
+            for mut header in devices {
+                scope.spawn(move || {
+                    for _ in 0..200 {
+                        header.apply(&[Rgb::new(1, 2, 3); 120]).unwrap();
+                    }
+                });
+            }
+            scope.spawn(move || {
+                for _ in 0..200 {
+                    onboard.apply(&[Rgb::new(9, 8, 7); 5]).unwrap();
+                }
+            });
+        });
+        // A frame of one channel is never cut by another one.
+        let sent = hid.take();
+        assert_eq!(sent.len(), 200 * (6 + 6 + 1));
+        let mut open: Option<u8> = None;
+        for p in sent {
+            assert!(open.is_none_or(|c| c == p[2] & 0x7F));
+            open = (p[2] & 0x80 == 0).then_some(p[2]);
+        }
+    }
+
+    #[test]
+    fn the_bus_serves_in_the_order_of_arrival() {
+        let bus = Bus::new(Box::new(board()));
+        let order = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            bus.in_turn(|_| {
+                for i in 0..4 {
+                    let (bus, order) = (&bus, &order);
+                    scope.spawn(move || bus.in_turn(|_| order.lock().unwrap().push(i)));
+                    while bus.tickets.lock().unwrap().0 < i + 2 {
+                        std::thread::yield_now();
+                    }
+                }
+            });
+        });
+        assert_eq!(*order.lock().unwrap(), [0, 1, 2, 3]);
     }
 
     #[test]

@@ -28,6 +28,7 @@ let lighting: LightingState = {
   shared: { effect: "spectrum", color: [64, 120, 255], source: null, palette: [], brightness: 0.85, speed: 0.35 },
   overrides: {},
   led_counts: {},
+  color_orders: {},
   modes: [],
 };
 
