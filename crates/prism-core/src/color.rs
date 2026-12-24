@@ -43,6 +43,33 @@ impl Rgb {
     }
 }
 
+/// The order in which a device reads the three channels of a colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ColorOrder {
+    #[default]
+    Rgb,
+    Rbg,
+    Grb,
+    Gbr,
+    Brg,
+    Bgr,
+}
+
+impl ColorOrder {
+    /// Moves the channels to where the device looks for them.
+    pub fn arrange(self, Rgb { r, g, b }: Rgb) -> Rgb {
+        match self {
+            Self::Rgb => Rgb::new(r, g, b),
+            Self::Rbg => Rgb::new(r, b, g),
+            Self::Grb => Rgb::new(g, r, b),
+            Self::Gbr => Rgb::new(g, b, r),
+            Self::Brg => Rgb::new(b, r, g),
+            Self::Bgr => Rgb::new(b, g, r),
+        }
+    }
+}
+
 fn to_byte(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
@@ -69,6 +96,15 @@ mod tests {
         assert_eq!(Rgb::from_hue(1.0 / 3.0), Rgb::new(0, 255, 0));
         assert_eq!(Rgb::from_hue(2.0 / 3.0), Rgb::new(0, 0, 255));
         assert_eq!(Rgb::from_hue(1.0), Rgb::from_hue(0.0));
+    }
+
+    #[test]
+    fn channels_go_where_the_device_reads_them() {
+        let c = Rgb::new(1, 2, 3);
+        assert_eq!(ColorOrder::default().arrange(c), c);
+        assert_eq!(ColorOrder::Grb.arrange(c), Rgb::new(2, 1, 3));
+        assert_eq!(ColorOrder::Gbr.arrange(c), Rgb::new(2, 3, 1));
+        assert_eq!(ColorOrder::Bgr.arrange(c), Rgb::new(3, 2, 1));
     }
 
     #[test]

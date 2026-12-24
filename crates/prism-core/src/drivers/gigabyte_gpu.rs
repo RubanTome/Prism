@@ -5,7 +5,7 @@
 
 use super::{nvapi, Detection};
 use crate::{Device, DeviceError, DeviceInfo, DeviceKind, Provider, Rgb, Zone};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct Model {
     device: u16,
@@ -24,6 +24,9 @@ const MODELS: [Model; 1] = [Model {
     address: 0x70,
     name: "AORUS RTX 3070 Ti MASTER",
 }];
+
+/// How often the mode is sent again, in case another program changed it.
+const REFRESH: Duration = Duration::from_secs(5);
 
 const ZONES: usize = 5;
 const STATIC: u8 = 0x01;
@@ -83,6 +86,9 @@ struct Card {
     info: DeviceInfo,
     gpu: nvapi::Gpu,
     address: u8,
+    /// Colours the card shows, or None when that is not certain.
+    shown: Option<[Rgb; ZONES]>,
+    refreshed: Instant,
 }
 
 impl Card {
@@ -101,6 +107,8 @@ impl Card {
             },
             gpu,
             address: model.address,
+            shown: None,
+            refreshed: Instant::now(),
         }
     }
 }
@@ -112,32 +120,49 @@ impl Device for Card {
 
     /// The graphics driver shares this slow bus, so it must stay mostly free.
     fn min_interval(&self) -> Duration {
-        Duration::from_millis(100)
+        Duration::from_millis(40)
     }
 
     fn apply(&mut self, colors: &[Rgb]) -> Result<(), DeviceError> {
-        for packet in packets(colors) {
+        let colors: [Rgb; ZONES] =
+            std::array::from_fn(|i| colors.get(i).copied().unwrap_or_default());
+        // Forgotten until every packet has arrived.
+        let mut shown = self.shown.take();
+        if self.refreshed.elapsed() >= REFRESH {
+            shown = None;
+        }
+        for packet in packets(&colors, shown.as_ref()) {
             self.gpu.write(self.address, &packet)?;
         }
+        if shown.is_none() {
+            self.refreshed = Instant::now();
+        }
+        self.shown = Some(colors);
         Ok(())
     }
 }
 
-fn packets(colors: &[Rgb]) -> Vec<[u8; 8]> {
-    let at = |i: usize| colors.get(i).copied().unwrap_or_default();
+/// What takes the card from `shown` to `colors`. The bus is slow, so the modes
+/// are only sent when the state of the card is unknown.
+fn packets(colors: &[Rgb; ZONES], shown: Option<&[Rgb; ZONES]>) -> Vec<[u8; 8]> {
     let mut packets = Vec::with_capacity(ZONES * 2);
-    for zone in 0..ZONES {
-        let id = zone as u8 + 1;
-        packets.push([0x88, STATIC, NORMAL_SPEED, FULL_BRIGHTNESS, 0, id, 0, 0]);
-        packets.push(match zone {
-            // The first two zones share a register.
-            0 | 1 => {
-                let (a, b) = (at(0), at(1));
-                [0xB0, STATIC, a.r, a.g, a.b, b.r, b.g, b.b]
-            }
-            2 => [0xB1, STATIC, at(2).r, at(2).g, at(2).b, 0, 0, 0],
-            _ => [0x40, at(zone).r, at(zone).g, at(zone).b, id, 0, 0, 0],
-        });
+    if shown.is_none() {
+        packets.extend(
+            (1..=ZONES as u8).map(|id| [0x88, STATIC, NORMAL_SPEED, FULL_BRIGHTNESS, 0, id, 0, 0]),
+        );
+    }
+    let changed = |zone: usize| shown.is_none_or(|s| s[zone] != colors[zone]);
+    let [a, b, c, ..] = *colors;
+    // The first two zones share a register.
+    if changed(0) || changed(1) {
+        packets.push([0xB0, STATIC, a.r, a.g, a.b, b.r, b.g, b.b]);
+    }
+    if changed(2) {
+        packets.push([0xB1, STATIC, c.r, c.g, c.b, 0, 0, 0]);
+    }
+    for zone in (3..ZONES).filter(|zone| changed(*zone)) {
+        let c = colors[zone];
+        packets.push([0x40, c.r, c.g, c.b, zone as u8 + 1, 0, 0, 0]);
     }
     packets
 }
@@ -146,16 +171,41 @@ fn packets(colors: &[Rgb]) -> Vec<[u8; 8]> {
 mod tests {
     use super::*;
 
+    fn colors() -> [Rgb; ZONES] {
+        std::array::from_fn(|i| {
+            let i = i as u8 + 1;
+            Rgb::new(i, i + 10, i + 20)
+        })
+    }
+
+    #[test]
+    fn only_what_changed_is_sent() {
+        let old = colors();
+        assert!(packets(&old, Some(&old)).is_empty());
+        let mut new = old;
+        new[1] = Rgb::new(9, 9, 9);
+        new[4] = Rgb::new(7, 7, 7);
+        assert_eq!(
+            packets(&new, Some(&old)),
+            [[0xB0, 1, 1, 11, 21, 9, 9, 9], [0x40, 7, 7, 7, 5, 0, 0, 0]]
+        );
+    }
+
     #[test]
     fn every_zone_gets_its_mode_and_colour() {
-        let colors: Vec<Rgb> = (1..=5).map(|i| Rgb::new(i, i + 10, i + 20)).collect();
-        let sent = packets(&colors);
-        assert_eq!(sent.len(), 10);
-        assert_eq!(sent[0], [0x88, 1, 2, 0x63, 0, 1, 0, 0]);
-        assert_eq!(sent[1], [0xB0, 1, 1, 11, 21, 2, 12, 22]);
-        assert_eq!(sent[5], [0xB1, 1, 3, 13, 23, 0, 0, 0]);
-        assert_eq!(sent[7], [0x40, 4, 14, 24, 4, 0, 0, 0]);
-        assert_eq!(sent[9], [0x40, 5, 15, 25, 5, 0, 0, 0]);
+        let sent = packets(&colors(), None);
+        for (i, p) in sent[..5].iter().enumerate() {
+            assert_eq!(*p, [0x88, 1, 2, 0x63, 0, i as u8 + 1, 0, 0]);
+        }
+        assert_eq!(
+            sent[5..],
+            [
+                [0xB0, 1, 1, 11, 21, 2, 12, 22],
+                [0xB1, 1, 3, 13, 23, 0, 0, 0],
+                [0x40, 4, 14, 24, 4, 0, 0, 0],
+                [0x40, 5, 15, 25, 5, 0, 0, 0],
+            ]
+        );
         // 0xAA would write to the permanent memory of the card.
         assert!(sent.iter().all(|p| p[0] != 0xAA));
     }

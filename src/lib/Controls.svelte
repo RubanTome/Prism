@@ -4,7 +4,7 @@
   import { glass } from "./glass";
   import { t } from "./i18n";
   import { prism } from "./prism.svelte";
-  import type { Effect, Lighting, Rgb, Source } from "./types";
+  import type { ColorOrder, Effect, Lighting, Rgb, Source } from "./types";
 
   const spectrum = "linear-gradient(90deg,#ff4d5e,#ffb02e,#3ddc84,#3d9bff,#9a5cff)";
   const effects: { id: Effect; swatch: (c: string) => string }[] = [
@@ -28,6 +28,7 @@
     musicSpectrum: "rainbow",
   };
   const MAX_PALETTE = 8;
+  const orders: ColorOrder[] = ["rgb", "rbg", "grb", "gbr", "brg", "bgr"];
 
   const light = $derived(prism.current);
   const device = $derived(prism.devices.find((d) => d.id === prism.selected));
@@ -142,6 +143,16 @@
       <span>{t.ledCount}<output>{prism.ledCount(device)}</output></span>
       <input type="range" min="1" max={device.max_leds} step="1" value={prism.ledCount(device)} style:--fill={(prism.ledCount(device) - 1) / (device.max_leds - 1)} oninput={(e) => prism.setLedCount(device.id, e.currentTarget.valueAsNumber)} />
       <small class="hint">{t.ledCountHint}</small>
+    </label>
+  {/if}
+
+  {#if device && !device.simulated}
+    <label class="order">
+      <span>{t.colorOrder}</span>
+      <select value={prism.lighting.color_orders[device.id] ?? "rgb"} onchange={(e) => prism.setColorOrder(device.id, e.currentTarget.value as ColorOrder)}>
+        {#each orders as order (order)}<option value={order}>{order.toUpperCase()}</option>{/each}
+      </select>
+      <small class="hint">{t.colorOrderHint}</small>
     </label>
   {/if}
 
@@ -381,6 +392,32 @@
   form button:disabled {
     opacity: 0.5;
     cursor: default;
+  }
+  .order {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 9px;
+    font-weight: 540;
+  }
+  .order small {
+    grid-column: 1 / -1;
+    font-weight: 450;
+  }
+  select {
+    height: 34px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 17px;
+    font: inherit;
+    color: inherit;
+    background: rgb(10 14 20 / 0.45);
+    box-shadow: inset 0 0 0 1px var(--edge);
+    cursor: pointer;
+  }
+  option {
+    color: var(--ink);
+    background: #1b212c;
   }
   .slider {
     display: grid;

@@ -1,7 +1,7 @@
 use crate::{
     audio::{Levels, Listener},
     effect::PHASE_CYCLES,
-    Device, DeviceInfo, Lighting, Rgb,
+    ColorOrder, Device, DeviceInfo, Lighting, Rgb,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -12,8 +12,12 @@ use std::{
 };
 
 const FRAME: Duration = Duration::from_millis(33);
-/// Pause after a failed write, so that an unplugged device costs nothing.
-const RETRY: Duration = Duration::from_secs(2);
+/// Pause after a first failed write: a busy bus is usually free again by then.
+const FIRST_RETRY: Duration = Duration::from_millis(50);
+/// The pause doubles up to this, so that an unplugged device costs nothing.
+const LAST_RETRY: Duration = Duration::from_secs(2);
+/// Fewer failures in a row are not worth telling the user about.
+const REPORTED_FAILURES: u32 = 3;
 const MAX_NAME: usize = 40;
 
 /// Lighting the user saved under a name.
@@ -34,6 +38,8 @@ pub struct LightingState {
     pub overrides: BTreeMap<String, Lighting>,
     /// Device id to the number of LEDs plugged in, where only the user knows.
     pub led_counts: BTreeMap<String, usize>,
+    /// Device id to its channel order, for the devices that need another one.
+    pub color_orders: BTreeMap<String, ColorOrder>,
     pub modes: Vec<CustomMode>,
 }
 
@@ -44,6 +50,7 @@ impl Default for LightingState {
             shared: Lighting::default(),
             overrides: BTreeMap::new(),
             led_counts: BTreeMap::new(),
+            color_orders: BTreeMap::new(),
             modes: Vec::new(),
         }
     }
@@ -136,7 +143,7 @@ impl Engine {
         lock(&self.frame).clone()
     }
 
-    /// Devices whose last write failed, with the reason.
+    /// Devices that keep failing, with the reason.
     pub fn failures(&self) -> Vec<String> {
         let failed = |(info, output): (&DeviceInfo, &Arc<Output>)| {
             let error = lock(&output.job).error.clone()?;
@@ -210,11 +217,20 @@ impl Output {
 }
 
 fn write_colors(mut device: Box<dyn Device>, output: &Output) {
+    let mut failures: u32 = 0;
     while let Some(colors) = output.next() {
         let result = device.apply(&colors);
+        let failed = result.is_err();
+        failures = if failed {
+            failures.saturating_add(1)
+        } else {
+            0
+        };
         let mut job = lock(&output.job);
-        job.error = result.err().map(|e| e.to_string());
-        let failed = job.error.is_some();
+        job.error = result
+            .err()
+            .filter(|_| failures >= REPORTED_FAILURES)
+            .map(|e| e.to_string());
         let stop = job.stop;
         if failed && !stop && job.colors.is_none() {
             // Static lighting sends nothing new, so this frame must be tried again.
@@ -224,16 +240,26 @@ fn write_colors(mut device: Box<dyn Device>, output: &Output) {
         if failed && stop {
             return;
         }
-        let pause = if failed { RETRY } else { device.min_interval() };
+        let pause = if failed {
+            retry_pause(failures)
+        } else {
+            device.min_interval()
+        };
         if !pause.is_zero() {
             output.rest(pause);
         }
     }
 }
 
+fn retry_pause(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    (FIRST_RETRY * (1 << doublings)).min(LAST_RETRY)
+}
+
 struct Slot {
     info: DeviceInfo,
     phase: f32,
+    /// Last colours handed over, in the channel order of the device.
     sent: Vec<Rgb>,
     output: Arc<Output>,
     thread: Option<JoinHandle<()>>,
@@ -346,12 +372,20 @@ fn render(
         let colors: Vec<Rgb> = (0..count)
             .map(|i| lighting.sample(slot.phase, i as f32 / count as f32, sound))
             .collect();
-        if colors == slot.sent {
+        let order = state
+            .color_orders
+            .get(&slot.info.id)
+            .copied()
+            .unwrap_or_default();
+        let arranged: Vec<Rgb> = colors.iter().map(|c| order.arrange(*c)).collect();
+        if arranged == slot.sent {
             continue;
         }
-        slot.output.update(|job| job.colors = Some(colors.clone()));
-        lock(frame).insert(slot.info.id.clone(), colors.clone());
-        slot.sent = colors;
+        slot.output
+            .update(|job| job.colors = Some(arranged.clone()));
+        // The window shows the colours people should see, whatever the order.
+        lock(frame).insert(slot.info.id.clone(), colors);
+        slot.sent = arranged;
     }
     animated
 }
@@ -472,16 +506,64 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_write_is_reported_then_tried_again() {
+    fn a_single_failure_is_retried_at_once_and_not_reported() {
         let (device, writes) = failing_probe("a", 1);
         let state = LightingState {
             shared: solid(Rgb::new(1, 2, 3)),
             ..Default::default()
         };
         let engine = Engine::start(vec![device], state);
-        let deadline = Instant::now() + RETRY * 3;
+        let start = Instant::now();
+        while writes.load(Ordering::SeqCst) < 2 {
+            assert!(engine.failures().is_empty());
+            assert!(start.elapsed() < LAST_RETRY);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn retries_slow_down_for_a_missing_device() {
+        assert_eq!(retry_pause(1), FIRST_RETRY);
+        assert_eq!(retry_pause(2), FIRST_RETRY * 2);
+        assert_eq!(retry_pause(u32::MAX), LAST_RETRY);
+    }
+
+    #[test]
+    fn a_channel_order_changes_what_is_sent_but_not_what_is_shown() {
+        let (device, writes) = probe("a");
+        let mut state = LightingState {
+            shared: solid(Rgb::new(1, 2, 3)),
+            ..Default::default()
+        };
+        let engine = Engine::start(vec![device], state.clone());
+        // Colours not sent yet would be replaced, and written only once.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while writes.load(Ordering::SeqCst) < 1 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        state.color_orders.insert("a".into(), ColorOrder::Grb);
+        engine.set_state(state);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while writes.load(Ordering::SeqCst) < 2 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(engine.frame()["a"], vec![Rgb::new(1, 2, 3); 4]);
+    }
+
+    #[test]
+    fn repeated_failures_are_reported_until_a_write_succeeds() {
+        let count = REPORTED_FAILURES as usize + 1;
+        let (device, writes) = failing_probe("a", count);
+        let state = LightingState {
+            shared: solid(Rgb::new(1, 2, 3)),
+            ..Default::default()
+        };
+        let engine = Engine::start(vec![device], state);
+        let deadline = Instant::now() + LAST_RETRY * 5;
         let mut reported = false;
-        while writes.load(Ordering::SeqCst) < 2 || !engine.failures().is_empty() {
+        while writes.load(Ordering::SeqCst) <= count || !engine.failures().is_empty() {
             reported |= !engine.failures().is_empty();
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));

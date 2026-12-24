@@ -37,6 +37,8 @@ const en = {
   deleteMode: "Delete mode",
   ledCount: "LEDs on this header",
   ledCountHint: "Lower it until the last LED just stays lit, so effects run along the whole strip.",
+  colorOrder: "Color order",
+  colorOrderHint: "Colors look wrong on this device? Pick a red, then try each order until the device is red too.",
   color: "Color",
   colorField: "Hue and saturation. Use the arrow keys to adjust.",
   hex: "Hex code",
@@ -71,7 +73,7 @@ const en = {
   conflictsHint: "They control the same lights and can undo what Prism does.",
   unnamed: "Unnamed device",
   none: "Nothing found",
-  problems: "Could not be read",
+  problems: "Problems",
   startError: "Prism could not reach its lighting engine. Restart the app.",
 };
 
@@ -114,6 +116,8 @@ const fr: typeof en = {
   deleteMode: "Supprimer le mode",
   ledCount: "LED sur cette prise",
   ledCountHint: "Baissez jusqu’à ce que la dernière LED reste tout juste allumée : les effets parcourront toute la bande.",
+  colorOrder: "Ordre des couleurs",
+  colorOrderHint: "Les couleurs sont fausses sur cet appareil ? Choisissez un rouge, puis essayez chaque ordre jusqu’à ce qu’il soit rouge aussi.",
   color: "Couleur",
   colorField: "Teinte et saturation. Ajustez avec les flèches du clavier.",
   hex: "Code hexadécimal",
@@ -148,7 +152,7 @@ const fr: typeof en = {
   conflictsHint: "Ils commandent les mêmes lumières et peuvent annuler ce que fait Prism.",
   unnamed: "Périphérique sans nom",
   none: "Rien trouvé",
-  problems: "Lecture impossible",
+  problems: "Problèmes",
   startError: "Prism n’arrive pas à joindre son moteur d’éclairage. Redémarrez l’application.",
 };
 
