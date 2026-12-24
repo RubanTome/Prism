@@ -1,14 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a4457"/><stop offset="1" stop-color="#171b24"/></linearGradient>
-    <linearGradient id="face" x1="0.2" y1="0" x2="0.9" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#c9d6ee" stop-opacity=".35"/></linearGradient>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3342"/><stop offset="1" stop-color="#11151c"/></linearGradient>
+    <linearGradient id="light" x1="202" y1="0" x2="822" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff4d5e"/><stop offset=".28" stop-color="#ffb02e"/><stop offset=".52" stop-color="#3ddc84"/><stop offset=".76" stop-color="#3d9bff"/><stop offset="1" stop-color="#9a5cff"/>
+    </linearGradient>
   </defs>
   <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#bg)"/>
-  <path d="M32 610 L420 500" stroke="#fff" stroke-width="30"/>
-  <path d="M600 470 L992 420 L992 500 Z" fill="#ff4d5e"/>
-  <path d="M606 484 L992 500 L992 580 Z" fill="#ffb02e"/>
-  <path d="M614 498 L992 580 L992 660 Z" fill="#3ddc84"/>
-  <path d="M622 512 L992 660 L992 740 Z" fill="#3d9bff"/>
-  <path d="M630 526 L992 740 L992 768 A224 224 0 0 1 984 826 Z" fill="#9a5cff"/>
-  <path d="M512 226 L786 734 H238 Z" fill="url(#face)" stroke="#fff" stroke-width="26" stroke-linejoin="round"/>
+  <path d="M512 236 L822 766 H202 Z" fill="none" stroke="url(#light)" stroke-width="112" stroke-linejoin="round"/>
 </svg>
