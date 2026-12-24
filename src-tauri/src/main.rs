@@ -14,7 +14,7 @@ use prism_core::{
 use serde::Serialize;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use store::Store;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow, WebviewWindowBuilder};
 
 /// Sent to the window when the lighting changes from somewhere else.
 const STATE_EVENT: &str = "lighting-changed";
@@ -147,8 +147,15 @@ fn show_window(app: &AppHandle) {
     }
     let config = &app.config().app.windows[0];
     let built = WebviewWindowBuilder::from_config(app, config).and_then(|b| b.build());
-    if let Err(e) = built {
-        eprintln!("could not open the window: {e}");
+    match built {
+        Ok(window) => set_taskbar_icon(&window),
+        Err(e) => eprintln!("could not open the window: {e}"),
+    }
+}
+
+fn set_taskbar_icon(window: &WebviewWindow) {
+    if let Ok(handle) = window.hwnd() {
+        system::set_taskbar_icon(handle.0);
     }
 }
 
@@ -170,6 +177,9 @@ fn main() {
                 store,
             });
             tray::create(app.handle())?;
+            if let Some(window) = app.get_webview_window("main") {
+                set_taskbar_icon(&window);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
