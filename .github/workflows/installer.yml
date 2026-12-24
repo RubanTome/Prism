@@ -27,11 +27,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
       - run: npm run tauri build
-      - run: ./scripts/tmp-loop.ps1
-        shell: pwsh
       - run: ./scripts/test-installer.ps1
-        if: always()
         shell: pwsh
       - run: ./scripts/test-update.ps1
-        if: always()
         shell: pwsh
