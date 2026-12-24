@@ -58,7 +58,8 @@ export const mock: Backend = {
   scan: async () => ({
     motherboard: "Example Board X",
     graphics: [{ name: "Example GPU", pci_id: "PCI\\VEN_0000&DEV_0000" }],
-    memory: [{ maker: "Corsair", part: "CMW16GX4M2C3200C16", family: "Corsair Vengeance RGB Pro" }],
+    memory: [{ maker: "Corsair", part: "CMW16GX4M2C3200C16", family: "Corsair Vengeance RGB Pro", supported: true }],
+    memory_access: "driverMissing",
     usb: [
       { vendor_id: 0x0b05, product_id: 0x19af, usage_page: 0xff72, usage: 0xa1, interface: 2, name: "AURA LED Controller", family: "ASUS Aura motherboard", supported: true },
       { vendor_id: 0x046d, product_id: 0xc548, usage_page: 1, usage: 6, interface: 0, name: "USB Receiver", family: null, supported: false },
@@ -69,6 +70,8 @@ export const mock: Backend = {
     problems: [],
   }),
   detect: async () => devices,
+  restartAsAdmin: async () => {},
+  openPawnioPage: async () => {},
   onLightingChanged: () => {},
   window: () => {},
 };

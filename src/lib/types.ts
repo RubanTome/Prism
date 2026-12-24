@@ -64,7 +64,9 @@ export interface Snapshot {
 export interface HardwareReport {
   motherboard: string | null;
   graphics: { name: string; pci_id: string }[];
-  memory: { maker: string; part: string; family: string | null }[];
+  memory: { maker: string; part: string; family: string | null; supported: boolean }[];
+  /** What the lights of the memory still need, when a driver exists for them. */
+  memory_access: "driverMissing" | "adminNeeded" | "ready" | null;
   usb: {
     vendor_id: number;
     product_id: number;

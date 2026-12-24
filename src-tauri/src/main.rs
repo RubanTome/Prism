@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod store;
+mod system;
 mod tray;
 
 use prism_core::{
@@ -116,6 +117,18 @@ async fn detect_devices(prism: State<'_, Prism>) -> Result<Vec<DeviceInfo>, ()> 
     Ok(prism.read(|engine| engine.devices().to_vec()))
 }
 
+#[tauri::command]
+async fn restart_as_admin(app: AppHandle) -> Result<(), String> {
+    system::start_as_admin()?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_pawnio_page() -> Result<(), String> {
+    system::open_page("https://pawnio.eu")
+}
+
 fn toggle_power(app: &AppHandle) {
     let prism = app.state::<Prism>();
     let mut lighting = prism.lighting();
@@ -140,6 +153,7 @@ fn show_window(app: &AppHandle) {
 }
 
 fn main() {
+    system::wait_for_previous();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_window(app)
@@ -163,7 +177,9 @@ fn main() {
             set_lighting,
             get_frame,
             scan_hardware,
-            detect_devices
+            detect_devices,
+            restart_as_admin,
+            open_pawnio_page
         ])
         .build(tauri::generate_context!())
         .expect("Prism could not start")

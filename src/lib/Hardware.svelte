@@ -13,6 +13,8 @@
     [...(report?.usb ?? [])].sort((a, b) => rank(b) - rank(a)),
   );
 
+  const memoryReady = $derived(report?.memory_access === "ready");
+
   async function scan(detect: boolean) {
     report = null;
     message = "";
@@ -20,7 +22,7 @@
       if (detect) await prism.detect();
       report = await prism.backend.scan();
     } catch (error) {
-      report = { motherboard: null, graphics: [], memory: [], usb: [], drivers: [], conflicts: [], problems: [String(error)] };
+      report = { motherboard: null, graphics: [], memory: [], memory_access: null, usb: [], drivers: [], conflicts: [], problems: [String(error)] };
     }
   }
 
@@ -30,6 +32,16 @@
       message = t.copied;
     } catch {
       message = t.copyFailed;
+    }
+  }
+
+  /** Windows explains why it failed, usually because the user said no. */
+  async function attempt(action: () => Promise<void>) {
+    message = "";
+    try {
+      await action();
+    } catch (error) {
+      message = String(error);
     }
   }
 
@@ -71,13 +83,21 @@
             <li class={{ known: stick.family }}>
               <span>
                 {stick.family ?? (stick.maker || t.unnamed)}
-                {#if stick.family}<small class="soon">{t.unsupported}</small>{/if}
+                {#if stick.supported}
+                  <small class={{ soon: !memoryReady }}>{memoryReady ? t.supported : t.toEnable}</small>
+                {:else if stick.family}<small class="soon">{t.unsupported}</small>{/if}
               </span>
               <code>{stick.part}</code>
             </li>
           {:else}<li>{t.none}</li>{/each}
         </ul>
-        {#if report.memory.some((stick) => stick.family)}<p class="soft">{t.memoryHint}</p>{/if}
+        {#if report.memory_access === "driverMissing"}
+          <p class="soft">{t.memoryDriver}</p>
+          <button class="step" onclick={() => attempt(prism.backend.openPawnioPage)}>{t.openPawnio}</button>
+        {:else if report.memory_access === "adminNeeded"}
+          <p class="soft">{t.memoryAdmin}</p>
+          <button class="step" onclick={() => attempt(prism.backend.restartAsAdmin)}>{t.restartAsAdmin}</button>
+        {/if}
       </div>
 
       <h2>{t.usb}</h2>
@@ -138,6 +158,10 @@
     gap: 8px;
     flex: none;
   }
+  .step {
+    margin-top: 10px;
+  }
+  .step,
   .actions button {
     height: 38px;
     padding: 0 16px;

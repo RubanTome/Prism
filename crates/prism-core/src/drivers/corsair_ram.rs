@@ -1,0 +1,348 @@
+//! Corsair Vengeance RGB Pro and Pro SL memory (DDR4), on AMD chipsets.
+//!
+//! Ported from OpenRGB, CorsairDRAMController, by Adam Honse
+//! (CalcProgrammer1) and Erik Gilling (konkers).
+//! SPDX-License-Identifier: GPL-2.0-or-later
+//!
+//! Only the live color registers are written. Sticks with an older protocol
+//! can only be colored by saving to their permanent memory, so they are left
+//! alone.
+
+use super::{smbus::Smbus, Detection};
+use crate::{Device, DeviceError, DeviceInfo, DeviceKind, Provider, Rgb, Zone};
+use std::time::Duration;
+
+/// Where the lighting controllers of DDR4 sticks can be. The settings of the
+/// memory itself are elsewhere (0x50 to 0x57), and are never touched.
+const ADDRESSES: std::ops::RangeInclusive<u8> = 0x58..=0x5F;
+const LEDS: usize = 10;
+
+const BINARY_START: u8 = 0x21;
+const COLORS: u8 = 0x31;
+const BINARY_DATA: u8 = 0x40;
+const FAMILY: u8 = 0x43;
+const MODEL: u8 = 0x44;
+const CHECKSUM: u8 = 0x42;
+const DEVICE_INFO: u8 = 0x61;
+
+const CORSAIR: u16 = 0x1B1C;
+/// Vengeance RGB Pro, then Pro SL.
+const PRODUCTS: [u16; 4] = [0x0100, 0x0101, 0x0300, 0x0301];
+/// First protocol with live colors.
+const LIVE_PROTOCOL: u8 = 4;
+
+pub struct CorsairRam;
+
+impl Provider for CorsairRam {
+    fn name(&self) -> &'static str {
+        "Corsair memory"
+    }
+
+    #[cfg(windows)]
+    fn detect(&self) -> Result<Detection, DeviceError> {
+        use super::smbus::{access, open, Access};
+        let modules = crate::scan::memory();
+        // The bus is only probed when the firmware names a part that is known.
+        if !modules.iter().any(|m| is_supported(&m.part)) {
+            return Ok(Detection::default());
+        }
+        let note = |text: &str| Detection {
+            notes: vec![text.into()],
+            ..Default::default()
+        };
+        match access() {
+            Access::DriverMissing => Ok(note("PawnIO is not installed")),
+            Access::AdminNeeded => Ok(note("administrator rights are needed")),
+            Access::Ready => Ok(connect(open()?)),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn detect(&self) -> Result<Detection, DeviceError> {
+        Ok(Detection::default())
+    }
+}
+
+/// Whether this driver is made for a part number. CMH also names DDR5 sticks,
+/// which have other controllers.
+pub fn is_supported(part: &str) -> bool {
+    let digits = |part: &str| part.starts_with(|c: char| c.is_ascii_digit());
+    ["CMW", "CMH"]
+        .iter()
+        .any(|p| part.strip_prefix(p).is_some_and(digits))
+        && part.contains("GX4M")
+}
+
+fn connect(bus: Box<dyn Smbus>) -> Detection {
+    let mut found = Detection::default();
+    let mut sticks = Vec::new();
+    for address in ADDRESSES {
+        match identify(&*bus, address) {
+            Ok(Some(info)) => {
+                let usable = info.is_usable();
+                let verdict = if usable { "ready" } else { "not supported" };
+                found
+                    .notes
+                    .push(format!("{address:02X} {verdict}, {}", info.describe()));
+                if usable {
+                    sticks.push(address);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => found.notes.push(format!("{address:02X}: {e}")),
+        }
+    }
+    if found.notes.is_empty() {
+        found.notes.push("no lighting controller answered".into());
+    }
+    if !sticks.is_empty() {
+        found.devices.push(Box::new(Memory::new(bus, sticks)));
+    }
+    found
+}
+
+/// What a controller says about itself.
+struct Identity {
+    vendor: u16,
+    product: u16,
+    protocol: u8,
+    intact: bool,
+}
+
+impl Identity {
+    fn is_usable(&self) -> bool {
+        self.intact
+            && self.vendor == CORSAIR
+            && PRODUCTS.contains(&self.product)
+            && self.protocol >= LIVE_PROTOCOL
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "{:04X}:{:04X} protocol {}{}",
+            self.vendor,
+            self.product,
+            self.protocol,
+            if self.intact { "" } else { ", bad checksum" }
+        )
+    }
+}
+
+/// Asks the controller at an address what it is. None when there is none.
+fn identify(bus: &dyn Smbus, address: u8) -> Result<Option<Identity>, DeviceError> {
+    // An empty address is an error on this bus, so these two are expected to fail.
+    let Ok(0x1A..=0x1C) = bus.read_byte(address, FAMILY) else {
+        return Ok(None);
+    };
+    let Ok(0x01 | 0x03 | 0x04) = bus.read_byte(address, MODEL) else {
+        return Ok(None);
+    };
+    bus.write_byte(address, DEVICE_INFO, 0)?;
+    bus.write_byte(address, BINARY_START, 0)?;
+    let mut info = [0; 32];
+    for byte in &mut info {
+        *byte = bus.read_byte(address, BINARY_DATA)?;
+    }
+    Ok(Some(Identity {
+        vendor: u16::from_le_bytes([info[0], info[1]]),
+        product: u16::from_le_bytes([info[2], info[3]]),
+        protocol: info[28],
+        intact: bus.read_byte(address, CHECKSUM)? == crc8(&info),
+    }))
+}
+
+/// CRC-8 with polynomial 0x07.
+fn crc8(bytes: &[u8]) -> u8 {
+    bytes.iter().fold(0, |crc, byte| {
+        (0..8).fold(crc ^ byte, |crc, _| {
+            if crc & 0x80 == 0 {
+                crc << 1
+            } else {
+                (crc << 1) ^ 0x07
+            }
+        })
+    })
+}
+
+/// Every stick together, so they always change at the same time.
+struct Memory {
+    info: DeviceInfo,
+    bus: Box<dyn Smbus>,
+    sticks: Vec<u8>,
+}
+
+impl Memory {
+    fn new(bus: Box<dyn Smbus>, sticks: Vec<u8>) -> Self {
+        Self {
+            info: DeviceInfo {
+                id: "corsair-ram".into(),
+                name: "Corsair Vengeance RGB Pro".into(),
+                kind: DeviceKind::Memory,
+                zones: (1..=sticks.len())
+                    .map(|i| Zone {
+                        name: format!("Stick {i}"),
+                        leds: LEDS,
+                    })
+                    .collect(),
+                max_leds: None,
+                simulated: false,
+            },
+            bus,
+            sticks,
+        }
+    }
+}
+
+impl Device for Memory {
+    fn info(&self) -> &DeviceInfo {
+        &self.info
+    }
+
+    /// Leaves the bus free for the programs that read temperatures.
+    fn min_interval(&self) -> Duration {
+        Duration::from_millis(20)
+    }
+
+    fn apply(&mut self, colors: &[Rgb]) -> Result<(), DeviceError> {
+        for (address, colors) in self.sticks.iter().zip(colors.chunks(LEDS)) {
+            self.bus.write_block(*address, COLORS, &packet(colors))?;
+        }
+        Ok(())
+    }
+}
+
+/// The number of LEDs, their colours, then a checksum: exactly one block.
+fn packet(colors: &[Rgb]) -> [u8; LEDS * 3 + 2] {
+    let mut packet = [0; LEDS * 3 + 2];
+    packet[0] = LEDS as u8;
+    for (bytes, c) in packet[1..].as_chunks_mut::<3>().0.iter_mut().zip(colors) {
+        *bytes = [c.r, c.g, c.b];
+    }
+    packet[LEDS * 3 + 1] = crc8(&packet[..=LEDS * 3]);
+    packet
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    type Writes = Arc<Mutex<Vec<(u8, u8, Vec<u8>)>>>;
+
+    /// Two sticks, at 0x58 and 0x5A, that describe themselves.
+    struct FakeBus {
+        info: [u8; 32],
+        checksum: u8,
+        next: Mutex<usize>,
+        writes: Writes,
+    }
+
+    impl FakeBus {
+        fn new(product: u16, protocol: u8) -> Self {
+            let mut info = [0; 32];
+            info[..2].copy_from_slice(&CORSAIR.to_le_bytes());
+            info[2..4].copy_from_slice(&product.to_le_bytes());
+            info[28] = protocol;
+            Self {
+                checksum: crc8(&info),
+                info,
+                next: Mutex::default(),
+                writes: Arc::default(),
+            }
+        }
+    }
+
+    impl Smbus for FakeBus {
+        fn read_byte(&self, address: u8, register: u8) -> Result<u8, DeviceError> {
+            if address != 0x58 && address != 0x5A {
+                return Err(DeviceError::Io("no answer".into()));
+            }
+            Ok(match register {
+                FAMILY => 0x1B,
+                MODEL => 0x04,
+                CHECKSUM => self.checksum,
+                BINARY_DATA => {
+                    let mut next = self.next.lock().unwrap();
+                    *next += 1;
+                    self.info[*next - 1]
+                }
+                _ => panic!("unexpected read of {register:02X}"),
+            })
+        }
+
+        fn write_byte(&self, address: u8, register: u8, value: u8) -> Result<(), DeviceError> {
+            if register == BINARY_START {
+                *self.next.lock().unwrap() = 0;
+            }
+            let write = (address, register, vec![value]);
+            self.writes.lock().unwrap().push(write);
+            Ok(())
+        }
+
+        fn write_block(&self, address: u8, register: u8, bytes: &[u8]) -> Result<(), DeviceError> {
+            let write = (address, register, bytes.to_vec());
+            self.writes.lock().unwrap().push(write);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_checksum_is_the_usual_crc8() {
+        assert_eq!(crc8(b"123456789"), 0xF4);
+    }
+
+    #[test]
+    fn only_known_ddr4_parts_are_accepted() {
+        assert!(is_supported("CMW32GX4M2Z3200C16"));
+        assert!(is_supported("CMH16GX4M2E3200C16"));
+        assert!(!is_supported("CMH32GX5M2B5600C36"));
+        assert!(!is_supported("CMK16GX4M2B3200C16"));
+        assert!(!is_supported("CMW"));
+        assert!(!is_supported(""));
+    }
+
+    #[test]
+    fn each_stick_receives_its_colors_in_one_block() {
+        let bus = FakeBus::new(0x0101, 4);
+        let writes = Arc::clone(&bus.writes);
+        let mut found = connect(Box::new(bus));
+        assert_eq!(found.notes[0], "58 ready, 1B1C:0101 protocol 4");
+        assert_eq!(found.devices[0].info().led_count(), 20);
+        writes.lock().unwrap().clear();
+
+        let mut colors = vec![Rgb::new(1, 2, 3); 10];
+        colors.extend([Rgb::new(4, 5, 6); 10]);
+        found.devices[0].apply(&colors).unwrap();
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), 2);
+        assert_eq!((writes[0].0, writes[1].0), (0x58, 0x5A));
+        for (_, register, bytes) in writes.iter() {
+            assert_eq!((*register, bytes.len(), bytes[0]), (0x31, 32, 10));
+            assert_eq!(bytes[31], crc8(&bytes[..31]));
+        }
+        assert_eq!(writes[0].2[28..31], [1, 2, 3]);
+        assert_eq!(writes[1].2[1..4], [4, 5, 6]);
+    }
+
+    #[test]
+    fn identifying_writes_nothing_else_than_the_question() {
+        let bus = FakeBus::new(0x0100, 4);
+        let writes = Arc::clone(&bus.writes);
+        connect(Box::new(bus));
+        for (address, register, _) in writes.lock().unwrap().iter() {
+            assert!([0x58, 0x5A].contains(address));
+            assert!([DEVICE_INFO, BINARY_START].contains(register));
+        }
+    }
+
+    #[test]
+    fn doubtful_controllers_are_left_alone() {
+        let mut damaged = FakeBus::new(0x0100, 4);
+        damaged.checksum ^= 1;
+        for bus in [FakeBus::new(0x0100, 3), FakeBus::new(0x0700, 4), damaged] {
+            let found = connect(Box::new(bus));
+            assert!(found.devices.is_empty());
+            assert!(found.notes[0].contains("not supported"));
+        }
+    }
+}
