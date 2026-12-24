@@ -8,17 +8,19 @@
   let message = $state("");
 
   const hex = (n: number) => n.toString(16).toUpperCase().padStart(4, "0");
+  const rank = (d: { family: string | null; supported: boolean }) => Number(!!d.family) + Number(d.supported);
   const usb = $derived(
-    [...(report?.usb ?? [])].sort((a, b) => Number(!!b.family) - Number(!!a.family)),
+    [...(report?.usb ?? [])].sort((a, b) => rank(b) - rank(a)),
   );
 
-  async function scan() {
+  async function scan(detect: boolean) {
     report = null;
     message = "";
     try {
+      if (detect) await prism.detect();
       report = await prism.backend.scan();
     } catch (error) {
-      report = { motherboard: null, graphics: [], usb: [], problems: [String(error)] };
+      report = { motherboard: null, graphics: [], usb: [], drivers: [], conflicts: [], problems: [String(error)] };
     }
   }
 
@@ -31,7 +33,7 @@
     }
   }
 
-  void scan();
+  void scan(false);
 </script>
 
 <section class="glass" {@attach glass({ blur: 14 })}>
@@ -41,7 +43,7 @@
       <p>{t.hardwareIntro}</p>
     </div>
     <div class="actions">
-      <button onclick={scan} disabled={!report}>{t.rescan}</button>
+      <button onclick={() => scan(true)} disabled={!report}>{t.rescan}</button>
       <button class="primary" onclick={copy} disabled={!report}>{t.copy}</button>
       <p role="status">{message}</p>
     </div>
@@ -49,6 +51,11 @@
 
   {#if report}
     <div class="results">
+      {#if report.conflicts.length}
+        <h2>{t.conflicts}</h2>
+        <div><strong>{report.conflicts.join(", ")}</strong><p class="soft">{t.conflictsHint}</p></div>
+      {/if}
+
       <h2>{t.motherboard}</h2>
       <p>{report.motherboard ?? t.none}</p>
 
@@ -61,11 +68,19 @@
       <ul>
         {#each usb as device, i (i)}
           <li class={{ known: device.family }}>
-            <span>{device.name || t.unnamed}{#if device.family}<small>{t.recognized}</small>{/if}</span>
+            <span>
+              {device.family ?? (device.name || t.unnamed)}
+              {#if device.family}<small class={{ soon: !device.supported }}>{device.supported ? t.supported : t.unsupported}</small>{/if}
+            </span>
             <code>{hex(device.vendor_id)}:{hex(device.product_id)}</code>
           </li>
         {:else}<li>{t.none}</li>{/each}
       </ul>
+
+      {#if report.drivers.length}
+        <h2>{t.drivers}</h2>
+        <ul class="log">{#each report.drivers as line, i (i)}<li>{line}</li>{/each}</ul>
+      {/if}
 
       {#if report.problems.length}
         <h2>{t.problems}</h2>
@@ -162,6 +177,17 @@
     font-size: 11.5px;
     color: var(--metal);
     background: var(--ink);
+  }
+  .soon {
+    color: var(--ink);
+    background: rgb(255 255 255 / 0.17);
+  }
+  .soft,
+  .log {
+    color: var(--ink-soft);
+  }
+  .log li {
+    overflow-wrap: anywhere;
   }
   code {
     font: inherit;

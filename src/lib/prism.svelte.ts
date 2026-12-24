@@ -1,6 +1,6 @@
 import { connect, type Backend } from "./api";
 import { t } from "./i18n";
-import type { DeviceInfo, Frame, Lighting, LightingState } from "./types";
+import type { CustomMode, DeviceInfo, Frame, Lighting, LightingState } from "./types";
 
 /** Enough for smooth light without keeping the interface busy. */
 const FRAME_INTERVAL = 50;
@@ -13,8 +13,10 @@ class Prism {
   frame = $state.raw<Frame>({});
   lighting = $state<LightingState>({
     power: true,
-    shared: { effect: "static", color: [0, 0, 0], brightness: 0, speed: 0 },
+    shared: { effect: "static", color: [0, 0, 0], source: null, palette: [], brightness: 0, speed: 0 },
     overrides: {},
+    led_counts: {},
+    modes: [],
   });
   /** Id of the device being edited, or null for all of them. */
   selected = $state<string | null>(null);
@@ -66,12 +68,42 @@ class Prism {
     this.#send();
   }
 
+  /** Saves the lighting being edited, in place of a mode with the same name. */
+  saveMode(name: string) {
+    const mode: CustomMode = { name, lighting: $state.snapshot(this.current) as Lighting };
+    const at = this.lighting.modes.findIndex((m) => m.name === name);
+    if (at < 0) this.lighting.modes.push(mode);
+    else this.lighting.modes[at] = mode;
+    this.#send();
+  }
+
+  deleteMode(name: string) {
+    this.lighting.modes = this.lighting.modes.filter((m) => m.name !== name);
+    this.#send();
+  }
+
+  ledCount(device: DeviceInfo) {
+    return this.lighting.led_counts[device.id] ?? device.zones.reduce((sum, z) => sum + z.leds, 0);
+  }
+
+  setLedCount(id: string, count: number) {
+    this.lighting.led_counts[id] = count;
+    this.#send();
+  }
+
+  async detect() {
+    this.devices = await this.backend.detect();
+    if (!this.devices.some((d) => d.id === this.selected)) this.selected = null;
+  }
+
   togglePower() {
     this.lighting.power = !this.lighting.power;
     this.#send();
   }
 
   label(device: DeviceInfo) {
+    const header = /^aura-header-(\d+)$/.exec(device.id);
+    if (header) return `${t.header} ${header[1]}`;
     return device.simulated ? t[device.kind] : device.name;
   }
 

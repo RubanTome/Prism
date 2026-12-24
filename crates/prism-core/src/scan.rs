@@ -1,6 +1,7 @@
 //! Read-only hardware inventory.
 //!
-//! Nothing here opens or writes to a device. Serial numbers are left out on
+//! Nothing here opens or writes to a device: drivers do, and `HardwareReport`
+//! only repeats what they noted. Serial numbers are left out on
 //! purpose, because reports are meant to be shared.
 
 use serde::Serialize;
@@ -10,6 +11,10 @@ pub struct HardwareReport {
     pub motherboard: Option<String>,
     pub graphics: Vec<GraphicsCard>,
     pub usb: Vec<UsbDevice>,
+    /// What each driver found or why it gave up, in English.
+    pub drivers: Vec<String>,
+    /// Running programs that also control lights and may fight with Prism.
+    pub conflicts: Vec<String>,
     /// Parts of the scan that failed, in English.
     pub problems: Vec<String>,
 }
@@ -31,34 +36,79 @@ pub struct UsbDevice {
     pub name: String,
     /// The lighting family these ids belong to, when Prism knows it.
     pub family: Option<&'static str>,
+    /// Whether a driver exists for this family.
+    pub supported: bool,
 }
 
-/// USB ids of lighting controllers. ASUS ids come from OpenRGB
-/// (GPL-2.0-or-later), Waterforce ids from the Linux kernel driver and
-/// OpenRGB issue 2386.
-fn family(vendor: u16, product: u16) -> Option<&'static str> {
-    match (vendor, product) {
-        (0x0B05, 0x18F3 | 0x1939 | 0x19AF | 0x1AA6 | 0x1BED) => Some("ASUS Aura motherboard"),
-        (0x0B05, 0x1867 | 0x1872 | 0x18A3 | 0x18A5) => Some("ASUS Aura addressable"),
-        (0x1044, 0x7A4D | 0x7A51) | (0x0414, 0x7A5E) => Some("Gigabyte AORUS Waterforce"),
-        _ => None,
-    }
+/// Lighting family of a USB device, and whether a driver exists for it.
+///
+/// Ids come from OpenRGB (GPL-2.0-or-later), the Linux kernel driver for
+/// Waterforce coolers, OpenRGB issue 2386 and liquidctl issue 167.
+fn family(vendor: u16, product: u16) -> Option<(&'static str, bool)> {
+    Some(match (vendor, product) {
+        (0x0B05, 0x18F3 | 0x1939 | 0x19AF | 0x1AA6 | 0x1BED) => ("ASUS Aura motherboard", true),
+        (0x0B05, 0x1867 | 0x1872 | 0x18A3 | 0x18A5) => ("ASUS Aura addressable", false),
+        (0x04D9, 0x0348 | 0x0356) => ("Ducky keyboard", true),
+        (
+            0x1038,
+            0x150A | 0x150D | 0x1514 | 0x1516 | 0x1518 | 0x151A | 0x151C | 0x151E | 0x1520,
+        ) => ("SteelSeries QcK Prism", true),
+        (0x1044, 0x7A46) => ("Gigabyte AORUS Liquid Cooler", false),
+        (0x1044, 0x7A4D | 0x7A51) | (0x0414, 0x7A5E) => ("Gigabyte AORUS Waterforce", false),
+        (0x187C, 0x1005..=0x100C) => ("Alienware monitor", false),
+        _ => return None,
+    })
+}
+
+/// Programs known to drive the same lights, by executable name.
+const RIVALS: [(&str, &str); 9] = [
+    ("signalrgb.exe", "SignalRGB"),
+    ("signalrgbservice.exe", "SignalRGB"),
+    ("openrgb.exe", "OpenRGB"),
+    ("lightingservice.exe", "ASUS Aura (LightingService)"),
+    ("armourycrate.exe", "ASUS Armoury Crate"),
+    ("rgbfusion.exe", "Gigabyte RGB Fusion"),
+    ("gcc.exe", "Gigabyte Control Center"),
+    ("icue.exe", "Corsair iCUE"),
+    ("steelseriesgg.exe", "SteelSeries GG"),
+];
+
+/// Name of the motherboard, as its manufacturer wrote it.
+#[cfg(windows)]
+pub fn motherboard() -> Option<String> {
+    system::motherboard().ok()
+}
+
+#[cfg(not(windows))]
+pub fn motherboard() -> Option<String> {
+    None
 }
 
 #[cfg(windows)]
 pub fn scan() -> HardwareReport {
     let mut report = HardwareReport::default();
-    match windows::usb() {
+    match system::usb() {
         Ok(usb) => report.usb = usb,
         Err(e) => report.problems.push(format!("USB: {e}")),
     }
-    match windows::motherboard() {
+    match system::motherboard() {
         Ok(name) => report.motherboard = Some(name),
         Err(e) => report.problems.push(format!("Motherboard: {e}")),
     }
-    match windows::graphics() {
+    match system::graphics() {
         Ok(cards) => report.graphics = cards,
         Err(e) => report.problems.push(format!("Graphics: {e}")),
+    }
+    match system::processes() {
+        Ok(running) => {
+            for (file, name) in RIVALS {
+                if running.iter().any(|p| p == file) && !report.conflicts.iter().any(|c| c == name)
+                {
+                    report.conflicts.push(name.into());
+                }
+            }
+        }
+        Err(e) => report.problems.push(format!("Programs: {e}")),
     }
     report
 }
@@ -72,24 +122,55 @@ pub fn scan() -> HardwareReport {
 }
 
 #[cfg(windows)]
-mod windows {
+mod system {
     use super::{family, GraphicsCard, UsbDevice};
     use std::io;
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
     use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+
+    /// Lower case executable names of the running programs.
+    pub fn processes() -> windows::core::Result<Vec<String>> {
+        let mut names = Vec::new();
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `entry` declares its size, and the snapshot is closed once read.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?;
+            let mut next = Process32FirstW(snapshot, &mut entry);
+            while next.is_ok() {
+                let name = &entry.szExeFile;
+                let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+                names.push(String::from_utf16_lossy(&name[..end]).to_lowercase());
+                next = Process32NextW(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot)?;
+        }
+        Ok(names)
+    }
 
     pub fn usb() -> Result<Vec<UsbDevice>, hidapi::HidError> {
         let api = hidapi::HidApi::new()?;
         let mut devices: Vec<UsbDevice> = api
             .device_list()
             .filter(|d| d.vendor_id() != 0)
-            .map(|d| UsbDevice {
+            .map(|d| (d, family(d.vendor_id(), d.product_id())))
+            .map(|(d, family)| UsbDevice {
                 vendor_id: d.vendor_id(),
                 product_id: d.product_id(),
                 usage_page: d.usage_page(),
                 usage: d.usage(),
                 interface: d.interface_number(),
                 name: d.product_string().unwrap_or_default().trim().to_owned(),
-                family: family(d.vendor_id(), d.product_id()),
+                family: family.map(|(name, _)| name),
+                supported: family.is_some_and(|(_, supported)| supported),
             })
             .collect();
         devices.sort();
@@ -140,8 +221,14 @@ mod tests {
 
     #[test]
     fn known_ids_are_named_and_others_are_not() {
-        assert_eq!(family(0x0B05, 0x19AF), Some("ASUS Aura motherboard"));
-        assert_eq!(family(0x1044, 0x7A4D), Some("Gigabyte AORUS Waterforce"));
+        assert_eq!(
+            family(0x0B05, 0x18F3),
+            Some(("ASUS Aura motherboard", true))
+        );
+        assert_eq!(
+            family(0x1044, 0x7A46),
+            Some(("Gigabyte AORUS Liquid Cooler", false))
+        );
         assert_eq!(family(0x0B05, 0x0001), None);
     }
 

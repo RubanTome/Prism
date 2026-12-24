@@ -74,7 +74,7 @@
   }
   .field {
     position: relative;
-    height: 148px;
+    height: 120px;
     border-radius: 20px;
     cursor: crosshair;
     touch-action: none;

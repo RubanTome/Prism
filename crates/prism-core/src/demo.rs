@@ -1,6 +1,6 @@
 //! Simulated devices, used while no supported hardware is present.
 
-use crate::{Device, DeviceError, DeviceInfo, DeviceKind, Provider, Rgb, Zone};
+use crate::{drivers::Detection, Device, DeviceError, DeviceInfo, DeviceKind, Provider, Rgb, Zone};
 
 pub struct DemoProvider;
 
@@ -21,7 +21,7 @@ impl Provider for DemoProvider {
         "demo"
     }
 
-    fn detect(&self) -> Result<Vec<Box<dyn Device>>, DeviceError> {
+    fn detect(&self) -> Result<Detection, DeviceError> {
         let specs = [
             ("motherboard", "Motherboard", DeviceKind::Motherboard, 8),
             ("memory", "Memory", DeviceKind::Memory, 20),
@@ -29,7 +29,7 @@ impl Provider for DemoProvider {
             ("cooler", "Liquid cooler", DeviceKind::Cooler, 16),
             ("case", "Case fans", DeviceKind::Case, 24),
         ];
-        Ok(specs
+        let devices = specs
             .into_iter()
             .map(|(id, name, kind, leds)| {
                 Box::new(DemoDevice(DeviceInfo {
@@ -40,9 +40,14 @@ impl Provider for DemoProvider {
                         name: "Main".into(),
                         leds,
                     }],
+                    max_leds: None,
                     simulated: true,
                 })) as Box<dyn Device>
             })
-            .collect())
+            .collect();
+        Ok(Detection {
+            devices,
+            notes: Vec::new(),
+        })
     }
 }

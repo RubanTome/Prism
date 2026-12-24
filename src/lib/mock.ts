@@ -8,6 +8,7 @@ const device = (kind: DeviceKind, name: string, leds: number): DeviceInfo => ({
   name,
   kind,
   zones: [{ name: "Main", leds }],
+  max_leds: null,
   simulated: true,
 });
 
@@ -16,13 +17,18 @@ const devices = [
   device("memory", "Memory", 20),
   device("gpu", "Graphics card", 12),
   device("cooler", "Liquid cooler", 16),
-  device("case", "Case fans", 24),
+  { ...device("case", "ARGB header 1", 40), id: "aura-header-1", max_leds: 120, simulated: false },
+  { ...device("case", "ARGB header 2", 24), id: "aura-header-2", max_leds: 120, simulated: false },
+  device("keyboard", "Keyboard", 108),
+  device("mousepad", "Mouse mat", 2),
 ];
 
 let lighting: LightingState = {
   power: true,
-  shared: { effect: "spectrum", color: [64, 120, 255], brightness: 0.85, speed: 0.35 },
+  shared: { effect: "spectrum", color: [64, 120, 255], source: null, palette: [], brightness: 0.85, speed: 0.35 },
   overrides: {},
+  led_counts: {},
+  modes: [],
 };
 
 export const mock: Backend = {
@@ -38,8 +44,10 @@ export const mock: Backend = {
       const level = lighting.power ? l.brightness : 0;
       const moving = l.effect === "spectrum" || l.effect === "cycle";
       frame[id] = Array.from({ length: zones[0].leds }, (_, i) => {
-        const at = l.effect === "spectrum" ? i / zones[0].leds - phase : phase;
-        return (moving ? hueToRgb(at) : l.color).map((v) => Math.round(v * level)) as Rgb;
+        const at = l.effect === "cycle" ? phase : i / zones[0].leds - (moving ? phase : 0);
+        const source = l.source ?? (moving ? "rainbow" : "single");
+        const color = source === "rainbow" ? hueToRgb(at) : (source === "palette" && l.palette[Math.floor((((at % 1) + 1) % 1) * l.palette.length)]) || l.color;
+        return color.map((v) => Math.round(v * level)) as Rgb;
       });
     }
     return frame;
@@ -48,11 +56,15 @@ export const mock: Backend = {
     motherboard: "Example Board X",
     graphics: [{ name: "Example GPU", pci_id: "PCI\\VEN_0000&DEV_0000" }],
     usb: [
-      { vendor_id: 0x0b05, product_id: 0x19af, usage_page: 0xff72, usage: 0xa1, interface: 2, name: "AURA LED Controller", family: "ASUS Aura motherboard" },
-      { vendor_id: 0x046d, product_id: 0xc548, usage_page: 1, usage: 6, interface: 0, name: "USB Receiver", family: null },
+      { vendor_id: 0x0b05, product_id: 0x19af, usage_page: 0xff72, usage: 0xa1, interface: 2, name: "AURA LED Controller", family: "ASUS Aura motherboard", supported: true },
+      { vendor_id: 0x046d, product_id: 0xc548, usage_page: 1, usage: 6, interface: 0, name: "USB Receiver", family: null, supported: false },
+      { vendor_id: 0x1044, product_id: 0x7a46, usage_page: 0xff00, usage: 1, interface: 1, name: "USB-MASS STORAGE", family: "Gigabyte AORUS Liquid Cooler", supported: false },
     ],
+    drivers: ["ASUS Aura: 19AF ready, firmware EXAMPLE"],
+    conflicts: ["SignalRGB"],
     problems: [],
   }),
+  detect: async () => devices,
   onLightingChanged: () => {},
   window: () => {},
 };
