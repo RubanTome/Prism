@@ -46,6 +46,8 @@
 
 ; PawnIO stays: other programs may use it, and it has its own uninstaller.
 !macro NSIS_HOOK_PREUNINSTALL
+  ; Left by an update, see update.rs
+  Delete "$INSTDIR\update.exe"
   ${If} $UpdateMode <> 1
     nsExec::Exec '"$SYSDIR\schtasks.exe" /delete /f /tn Prism'
     Pop $0

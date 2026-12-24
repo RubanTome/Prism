@@ -61,6 +61,16 @@ export interface Snapshot {
   lighting: LightingState;
 }
 
+/** Mirrors src-tauri/src/update.rs. */
+export interface UpdateStatus {
+  step: "unknown" | "checking" | "upToDate" | "available" | "downloading" | "installing";
+  /** The version that can be installed. */
+  version: string | null;
+  /** How much is downloaded, in percent. */
+  progress: number;
+  problem: "check" | "install" | null;
+}
+
 export interface HardwareReport {
   motherboard: string | null;
   graphics: { name: string; pci_id: string }[];

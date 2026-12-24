@@ -20,7 +20,7 @@ One Windows app for every RGB light in a gaming PC: same colors everywhere, low 
 | Alienware AW2521HF and AW2521HFL monitors | Working |
 | Corsair Vengeance RGB Pro and Pro SL DDR4 memory, on AMD boards | Working. Prism offers to install the [PawnIO](https://pawnio.eu) driver it needs |
 | Logitech mice | Planned |
-| Built-in updates | Planned |
+| Built-in updates, signed and installed when you agree | Working |
 | Home Assistant through MQTT | Planned |
 | LCD screens on coolers and graphics cards | Planned, needs protocol research |
 

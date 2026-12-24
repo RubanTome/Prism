@@ -4,6 +4,7 @@ mod memory;
 mod store;
 mod system;
 mod tray;
+mod update;
 
 use prism_core::{
     demo::DemoProvider,
@@ -180,6 +181,7 @@ fn main() -> ExitCode {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_window(app)
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let store = Store::open(app.path().app_config_dir()?);
             let lighting = store.load();
@@ -192,6 +194,8 @@ fn main() -> ExitCode {
                 lighting: Mutex::new(lighting),
                 store,
             });
+            app.manage(update::Updates::new());
+            update::watch(app.handle().clone());
             tray::create(app.handle())?;
             if let Some(window) = app.get_webview_window("main") {
                 set_taskbar_icon(&window);
@@ -204,7 +208,10 @@ fn main() -> ExitCode {
             get_frame,
             scan_hardware,
             detect_devices,
-            enable_memory
+            enable_memory,
+            update::get_update,
+            update::check_update,
+            update::install_update
         ])
         .build(tauri::generate_context!())
         .expect("Prism could not start")

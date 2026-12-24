@@ -26,6 +26,13 @@
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJBREI1MkQ4NTU1NThBQUQKUldTdGlsVlYyRkxiS3BtRmNVVHR2aFBQeUZJUkxxQjlOclhiMVU2eXM0Wk1Ob1NGa0hoQ2pGZGoK",
+      "endpoints": ["https://github.com/RubanTome/Prism/releases/latest/download/latest.json"],
+      "requireSignedVersion": true
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["nsis"],

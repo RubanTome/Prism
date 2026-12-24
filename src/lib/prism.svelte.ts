@@ -1,6 +1,6 @@
 import { connect, type Backend } from "./api";
 import { t } from "./i18n";
-import type { ColorOrder, CustomMode, DeviceInfo, Frame, Lighting, LightingState } from "./types";
+import type { ColorOrder, CustomMode, DeviceInfo, Frame, Lighting, LightingState, UpdateStatus } from "./types";
 
 /** Enough for smooth light without keeping the interface busy. */
 const FRAME_INTERVAL = 50;
@@ -11,6 +11,7 @@ class Prism {
   version = $state("");
   devices = $state.raw<DeviceInfo[]>([]);
   frame = $state.raw<Frame>({});
+  update = $state.raw<UpdateStatus>({ step: "unknown", version: null, progress: 0, problem: null });
   lighting = $state<LightingState>({
     power: true,
     shared: { effect: "static", color: [0, 0, 0], source: null, palette: [], brightness: 0, speed: 0 },
@@ -43,6 +44,8 @@ class Prism {
       this.devices = snapshot.devices;
       this.lighting = snapshot.lighting;
       this.backend.onLightingChanged((lighting) => (this.lighting = lighting));
+      this.backend.onUpdateChanged((update) => (this.update = update));
+      this.update = await this.backend.update();
       this.ready = true;
       void this.#poll();
     } catch (error) {

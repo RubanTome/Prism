@@ -1,6 +1,6 @@
 //! The few things asked directly to Windows.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows::{
     core::{w, HSTRING, PCWSTR},
     Win32::{
@@ -29,11 +29,21 @@ const LONGEST_EXIT_MS: u32 = 10_000;
 pub fn restart_for_memory() -> Result<(), String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let arguments = format!("{} {AFTER} {}", crate::memory::SETUP, std::process::id());
+    start(&program, &arguments, true)
+}
+
+/// Starts a program without waiting for it, with administrator rights if asked.
+pub fn start(program: &Path, arguments: &str, as_administrator: bool) -> Result<(), String> {
+    let verb = if as_administrator {
+        w!("runas")
+    } else {
+        w!("open")
+    };
     // SAFETY: every text outlives the call.
     let result = unsafe {
         ShellExecuteW(
             None,
-            w!("runas"),
+            verb,
             &HSTRING::from(program.as_os_str()),
             &HSTRING::from(arguments),
             None,

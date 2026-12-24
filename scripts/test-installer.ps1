@@ -59,7 +59,12 @@ Confirm-That "a second start keeps the first Prism" ((Wait-Prism 1)[0].Id -eq $f
 
 # The uninstaller copies itself elsewhere, and the copy goes on after it.
 Invoke-Program "$folder\uninstall.exe" "/S" | Out-Null
-foreach ($i in 1..60) { if (-not (Test-Path $folder)) { break }; Start-Sleep -Milliseconds 500 }
+# Windows gives Prism 30 seconds to close, and its first start on a new computer can be busy.
+foreach ($i in 1..120) { if (-not (Test-Path $folder)) { break }; Start-Sleep -Milliseconds 500 }
+if (Test-Path $folder) {
+    Get-ChildItem $folder | Format-Table Name, Length | Out-String | Write-Host
+    Get-Process | Where-Object { $_.Name -match "prism|^Un_|uninstall" } | Format-Table Name, Id, StartTime | Out-String | Write-Host
+}
 Confirm-That "Prism is removed" (-not (Test-Path $folder))
 Confirm-That "the task is removed" (-not (Get-ScheduledTask Prism -ErrorAction SilentlyContinue))
 Confirm-That "the driver stays for other programs" (Test-Path $driver)
