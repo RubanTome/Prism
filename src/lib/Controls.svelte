@@ -1,25 +1,26 @@
 <script lang="ts">
-  import { css } from "./color";
+  import { css, hueToRgb } from "./color";
   import ColorField from "./ColorField.svelte";
   import { glass } from "./glass";
   import { t } from "./i18n";
   import { prism } from "./prism.svelte";
   import type { ColorOrder, Effect, Lighting, Rgb, Source } from "./types";
 
-  const spectrum = "linear-gradient(90deg,#ff4d5e,#ffb02e,#3ddc84,#3d9bff,#9a5cff)";
-  const effects: { id: Effect; swatch: (c: string) => string }[] = [
-    { id: "static", swatch: (c) => c },
-    { id: "breathing", swatch: (c) => `radial-gradient(circle,${c},transparent 78%)` },
-    { id: "wave", swatch: (c) => `linear-gradient(90deg,transparent,${c},transparent,${c},transparent)` },
-    { id: "spectrum", swatch: () => spectrum },
-    { id: "comet", swatch: (c) => `conic-gradient(from 90deg,transparent 30%,${c})` },
-    { id: "stars", swatch: (c) => `radial-gradient(circle at 30% 35%,${c} 9%,transparent 14%),radial-gradient(circle at 68% 28%,${c} 6%,transparent 11%),radial-gradient(circle at 60% 70%,${c} 11%,transparent 16%)` },
-    { id: "strobe", swatch: (c) => `repeating-conic-gradient(${c} 0 12.5%,transparent 0 25%)` },
-    { id: "cycle", swatch: () => "conic-gradient(#ff4d5e,#ffb02e,#3ddc84,#3d9bff,#9a5cff,#ff4d5e)" },
-    { id: "fire", swatch: () => "linear-gradient(0deg,#ff2a00,#ff7a00 55%,#ffd166)" },
-    { id: "musicPulse", swatch: () => "radial-gradient(circle,#fff 12%,#ff4d5e 30%,#9a5cff 62%,transparent 66%)" },
-    { id: "musicSpectrum", swatch: () => `linear-gradient(180deg,transparent 45%,#1b2029 45%),${spectrum}` },
-    { id: "musicMeter", swatch: () => "linear-gradient(90deg,#3ddc84 45%,#ffb02e 62%,transparent 62%)" },
+  // Each effect is drawn as a short LED strip: how high each LED shines, from 0 to 1.
+  const strip = (level: (i: number) => number) => Array.from({ length: 9 }, (_, i) => level(i));
+  const effects: { id: Effect; bars: number[] }[] = [
+    { id: "static", bars: strip(() => 0.62) },
+    { id: "breathing", bars: strip((i) => 0.18 + 0.72 * Math.sin(((i + 0.5) / 9) * Math.PI) ** 2) },
+    { id: "wave", bars: strip((i) => 0.5 + 0.42 * Math.sin((i / 9) * Math.PI * 4)) },
+    { id: "spectrum", bars: strip(() => 0.62) },
+    { id: "comet", bars: strip((i) => (i > 7 ? 0 : (i / 7) ** 2)) },
+    { id: "stars", bars: [0, 0.55, 0, 0, 0.95, 0, 0.35, 0, 0.7] },
+    { id: "strobe", bars: strip((i) => (i % 2 ? 0 : 0.95)) },
+    { id: "cycle", bars: strip(() => 0.95) },
+    { id: "fire", bars: [0.45, 0.8, 0.55, 1, 0.7, 0.9, 0.5, 0.75, 0.4] },
+    { id: "musicPulse", bars: [0, 0.15, 0.4, 0.75, 1, 0.75, 0.4, 0.15, 0] },
+    { id: "musicSpectrum", bars: [0.9, 1, 0.65, 0.8, 0.45, 0.6, 0.35, 0.5, 0.2] },
+    { id: "musicMeter", bars: strip((i) => (i < 6 ? 0.2 + i * 0.14 : 0)) },
   ];
   const usual: Partial<Record<Effect, Source>> = {
     cycle: "rainbow",
@@ -45,6 +46,48 @@
     "palette",
   ]);
 
+  /** Colours of an effect once picked; those being edited for the current one. */
+  function barColor(id: Effect, i: number): string {
+    const current = id === light.effect;
+    const from = current ? source : id === "fire" ? null : (usual[id] ?? "single");
+    const colors: Rgb[] =
+      from === "rainbow" ? [0, 0.12, 0.35, 0.6, 0.78].map(hueToRgb)
+      : from === "palette" ? light.palette
+      : from === null ? [[255, 42, 0], [255, 122, 0], [255, 209, 102]]
+      : [light.color];
+    // The whole device takes one colour after the other, so every LED shows them all.
+    if (id === "cycle") return colors.length > 1 ? `linear-gradient(0deg,${colors.map(css).join()})` : css(colors[0]);
+    if (from === null) return `linear-gradient(0deg,${colors.map(css).join()})`;
+    return from === "rainbow" ? css(hueToRgb(i / 10)) : css(colors[Math.floor((i * colors.length) / 9)]);
+  }
+
+  // What the lights really show now: the selected device, or all of them side by side.
+  const LIVE = 32;
+  const live = $derived.by(() => {
+    const shown = device ? [device] : prism.devices;
+    if (!shown.length) return "none";
+    const stops = Array.from({ length: LIVE }, (_, i) => {
+      const at = i / LIVE;
+      const colors = prism.frame[shown[Math.floor(at * shown.length)].id] ?? [];
+      return `${css(colors[Math.floor(at * colors.length)])} ${(i / LIVE) * 100}% ${((i + 1) / LIVE) * 100}%`;
+    });
+    return `linear-gradient(90deg,${stops.join()})`;
+  });
+  /** Colours of the brightness slider. */
+  const tint = $derived(
+    source === "rainbow" ? "#ff4d5e,#ffb02e,#3ddc84,#3d9bff,#9a5cff"
+    : source === null ? "#ff2a00,#ff7a00,#ffd166"
+    : source === "palette" && light.palette.length > 1 ? light.palette.map(css).join()
+    : `${css(light.palette.length && source === "palette" ? light.palette[0] : light.color)},#fff`,
+  );
+  const modeColors = ({ effect, source: own, palette, color }: Lighting) => {
+    const from = own ?? (effect === "fire" ? null : (usual[effect] ?? "single"));
+    if (from === "rainbow") return "conic-gradient(#ff4d5e,#ffb02e,#3ddc84,#3d9bff,#9a5cff,#ff4d5e)";
+    if (from === null) return "linear-gradient(0deg,#ff2a00,#ffd166)";
+    return from === "palette" && palette.length > 1 ? `linear-gradient(135deg,${palette.map(css).join()})` : css(palette.length && from === "palette" ? palette[0] : color);
+  };
+
+  let settingsOpen = $state(false);
   let edited = $state(0);
   const slot = $derived(Math.min(edited, light.palette.length - 1));
   let name = $state("");
@@ -83,6 +126,7 @@
 <aside class="glass" {@attach glass()}>
   <header>
     <h1>{device ? prism.label(device) : t.everything}</h1>
+    <div class="live" style:--live={live} aria-hidden="true"></div>
     {#if device}
       <label class="follow">
         <input type="checkbox" role="switch" checked={!own} onchange={(e) => prism.setFollows(device.id, e.currentTarget.checked)} />
@@ -94,10 +138,10 @@
   </header>
 
   <div class="effects" role="radiogroup" aria-label={t.effect}>
-    {#each effects as { id, swatch } (id)}
+    {#each effects as { id, bars } (id)}
       <label class={{ active: light.effect === id }}>
         <input type="radio" name="effect" checked={light.effect === id} onchange={() => prism.edit({ effect: id, source: null })} />
-        <span style:background={swatch(css(light.color))}></span>
+        <span>{#each bars as level, i (i)}<i style:height="{3 + level * 23}px" style:opacity={level ? 1 : 0.25} style:background={level ? barColor(id, i) : "#fff"}></i>{/each}</span>
         {t[id]}
       </label>
     {/each}
@@ -129,7 +173,7 @@
     <ColorField value={source === "palette" ? light.palette[slot] : light.color} onchange={recolor} />
   {/if}
 
-  <label class="slider">
+  <label class="slider" style:--tint={tint}>
     <span>{t.brightness}<output>{Math.round(light.brightness * 100)} %</output></span>
     <input type="range" min="0" max="1" step="0.01" value={light.brightness} style:--fill={light.brightness} oninput={(e) => prism.edit({ brightness: e.currentTarget.valueAsNumber })} />
   </label>
@@ -140,27 +184,32 @@
     </label>
   {/if}
 
-  {#if device?.max_leds}
-    <label class="slider">
-      <span>{t.ledCount}<output>{prism.ledCount(device)}</output></span>
-      <input type="range" min="1" max={device.max_leds} step="1" value={prism.ledCount(device)} style:--fill={(prism.ledCount(device) - 1) / (device.max_leds - 1)} oninput={(e) => prism.setLedCount(device.id, e.currentTarget.valueAsNumber)} />
-      <small class="hint">{t.ledCountHint}</small>
-    </label>
-  {/if}
+  {#if device && (device.max_leds || !device.simulated)}
+    <details bind:open={settingsOpen}>
+      <summary>{t.deviceSettings}</summary>
+      {#if device.max_leds}
+        <label class="slider">
+          <span>{t.ledCount}<output>{prism.ledCount(device)}</output></span>
+          <input type="range" min="1" max={device.max_leds} step="1" value={prism.ledCount(device)} style:--fill={(prism.ledCount(device) - 1) / (device.max_leds - 1)} oninput={(e) => prism.setLedCount(device.id, e.currentTarget.valueAsNumber)} />
+          <small class="hint">{t.ledCountHint}</small>
+        </label>
+      {/if}
 
-  {#if device && !device.simulated}
-    <label class="slider">
-      <span>{t.delay}<output>{delay} ms</output></span>
-      <input type="range" min="0" max={MAX_DELAY} step="10" value={delay} style:--fill={delay / MAX_DELAY} oninput={(e) => prism.setDelay(device.id, e.currentTarget.valueAsNumber)} />
-      <small class="hint">{t.delayHint}</small>
-    </label>
-    <label class="order">
-      <span>{t.colorOrder}</span>
-      <select value={prism.lighting.color_orders[device.id] ?? "rgb"} onchange={(e) => prism.setColorOrder(device.id, e.currentTarget.value as ColorOrder)}>
-        {#each orders as order (order)}<option value={order}>{order.toUpperCase()}</option>{/each}
-      </select>
-      <small class="hint">{t.colorOrderHint}</small>
-    </label>
+      {#if !device.simulated}
+        <label class="slider">
+          <span>{t.delay}<output>{delay} ms</output></span>
+          <input type="range" min="0" max={MAX_DELAY} step="10" value={delay} style:--fill={delay / MAX_DELAY} oninput={(e) => prism.setDelay(device.id, e.currentTarget.valueAsNumber)} />
+          <small class="hint">{t.delayHint}</small>
+        </label>
+        <label class="order">
+          <span>{t.colorOrder}</span>
+          <select value={prism.lighting.color_orders[device.id] ?? "rgb"} onchange={(e) => prism.setColorOrder(device.id, e.currentTarget.value as ColorOrder)}>
+            {#each orders as order (order)}<option value={order}>{order.toUpperCase()}</option>{/each}
+          </select>
+          <small class="hint">{t.colorOrderHint}</small>
+        </label>
+      {/if}
+    </details>
   {/if}
 
   <section>
@@ -169,7 +218,7 @@
       <ul>
         {#each prism.lighting.modes as mode (mode.name)}
           <li class={{ active: same(mode.lighting, light) }}>
-            <button onclick={() => prism.edit($state.snapshot(mode.lighting) as Lighting)}>{mode.name}</button>
+            <button onclick={() => prism.edit($state.snapshot(mode.lighting) as Lighting)}><i style:background={modeColors(mode.lighting)}></i><span>{mode.name}</span></button>
             <button class="delete" aria-label="{t.deleteMode} {mode.name}" title={t.deleteMode} onclick={() => prism.deleteMode(mode.name)}>×</button>
           </li>
         {/each}
@@ -192,18 +241,53 @@
     translate: 0 calc(-50% + 14px);
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 17px;
     width: 332px;
     max-height: calc(100vh - 68px);
     overflow-y: auto;
-    scrollbar-width: thin;
-    scrollbar-color: rgb(255 255 255 / 0.3) transparent;
-    padding: 24px;
-    border-radius: 38px;
+    padding: 22px;
+    border-radius: 34px;
+    /* Darker than the other slabs: text must stay clear over the rays. */
+    background: linear-gradient(165deg, rgb(38 46 60 / 0.66), rgb(14 18 26 / 0.84) 45%);
+  }
+  aside::-webkit-scrollbar {
+    width: 6px;
+  }
+  /* Kept clear of the round corners. */
+  aside::-webkit-scrollbar-track {
+    margin: 30px 0;
+  }
+  aside::-webkit-scrollbar-thumb {
+    border-radius: 3px;
+    background: rgb(255 255 255 / 0.3);
+  }
+  aside > :global(*) {
+    flex: none;
   }
   header {
     display: grid;
-    gap: 10px;
+    gap: 12px;
+  }
+  .live {
+    position: relative;
+    height: 12px;
+  }
+  .live::before,
+  .live::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--live);
+  }
+  .live::before {
+    inset: 2px 0;
+    filter: blur(9px);
+    opacity: 0.75;
+  }
+  /* One block per LED. */
+  .live::after {
+    border-radius: 4px;
+    mask: linear-gradient(90deg, #000 calc(100% - 2px), transparent 0) 0 0 / calc(100% / 32) 100%;
   }
   h1 {
     font-size: 23px;
@@ -253,29 +337,35 @@
   .effects {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 4px;
-    margin: 0 -8px;
+    gap: 6px;
   }
   .effects label {
     display: grid;
     justify-items: center;
-    gap: 5px;
-    padding: 7px 0 6px;
-    border-radius: 16px;
+    gap: 6px;
+    padding: 9px 0 7px;
+    border-radius: 14px;
+    background: rgb(255 255 255 / 0.05);
     font-size: 11px;
-    font-stretch: 88%;
+    font-stretch: 86%;
     font-weight: 540;
     color: var(--ink-soft);
     cursor: pointer;
+    transition: background 140ms;
   }
   .effects label:hover {
     color: var(--ink);
+    background: rgb(255 255 255 / 0.1);
   }
   .effects label:has(:focus-visible),
   .sources label:has(:focus-visible) {
     outline: 2px solid var(--ink);
   }
-  .effects .active,
+  .effects label.active {
+    color: var(--ink);
+    background: rgb(4 6 10 / 0.6);
+    box-shadow: 0 0 0 2px var(--ink);
+  }
   .sources .active,
   li.active {
     color: var(--ink);
@@ -289,12 +379,15 @@
     pointer-events: none;
   }
   .effects span {
-    width: 30px;
-    height: 30px;
-    border-radius: 50%;
-    box-shadow:
-      inset 0 0 0 1px rgb(255 255 255 / 0.3),
-      inset 0 4px 6px rgb(255 255 255 / 0.25);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    height: 26px;
+  }
+  .effects i {
+    width: 4px;
+    border-radius: 2px;
   }
   .hint {
     font-size: 12.5px;
@@ -337,9 +430,38 @@
     font-size: 17px;
     background: rgb(255 255 255 / 0.15);
   }
+  section,
+  details {
+    padding-top: 15px;
+    border-top: 1px solid rgb(255 255 255 / 0.12);
+  }
   section {
     display: grid;
     gap: 10px;
+  }
+  summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 640;
+    font-stretch: 118%;
+    cursor: pointer;
+  }
+  summary::after {
+    content: "";
+    width: 7px;
+    height: 7px;
+    margin-right: 4px;
+    border: solid var(--ink-soft);
+    border-width: 0 2px 2px 0;
+    rotate: 45deg;
+    transition: rotate 160ms;
+  }
+  details[open] summary::after {
+    rotate: 225deg;
+  }
+  details > label {
+    margin-top: 16px;
   }
   h2 {
     font-size: 14px;
@@ -358,12 +480,25 @@
     background: rgb(255 255 255 / 0.08);
   }
   li button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
     height: 32px;
-    padding: 0 2px 0 13px;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    padding: 0 2px 0 10px;
     white-space: nowrap;
     font-weight: 540;
+  }
+  li span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  li i {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px var(--edge);
   }
   li .delete {
     flex: none;
@@ -428,7 +563,7 @@
   }
   .slider {
     display: grid;
-    gap: 9px;
+    gap: 5px;
   }
   .slider span {
     display: flex;
@@ -441,23 +576,28 @@
   }
   .slider input {
     appearance: none;
+    display: block;
     width: 100%;
-    height: 26px;
-    border-radius: 13px;
+    height: 24px;
+    border-radius: 12px;
+    background: none;
     cursor: pointer;
-    background: linear-gradient(
-      90deg,
-      rgb(255 255 255 / 0.78) calc(13px + var(--fill) * (100% - 26px)),
-      rgb(10 14 20 / 0.45) 0
-    );
-    box-shadow: inset 0 0 0 1px var(--edge);
+  }
+  .slider input::-webkit-slider-runnable-track {
+    height: 10px;
+    border-radius: 5px;
+    background:
+      linear-gradient(90deg, transparent calc(12px + var(--fill) * (100% - 24px)), #10151e 0),
+      linear-gradient(90deg, var(--tint, #8d9ab0, #f3f6fb));
+    box-shadow: 0 0 0 1px var(--edge);
   }
   .slider input::-webkit-slider-thumb {
     appearance: none;
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
+    margin-top: -7px;
     border-radius: 50%;
     background: #fff;
-    box-shadow: 0 2px 8px rgb(6 9 14 / 0.45);
+    box-shadow: 0 2px 8px rgb(6 9 14 / 0.55);
   }
 </style>
