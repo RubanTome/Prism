@@ -3,9 +3,18 @@
 use windows::{
     core::{w, HSTRING, PCWSTR},
     Win32::{
-        Foundation::CloseHandle,
-        System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
-        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        Foundation::{CloseHandle, HWND, LPARAM, WPARAM},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+        },
+        UI::{
+            Shell::ShellExecuteW,
+            WindowsAndMessaging::{
+                LoadImageW, SendMessageW, ICON_BIG, IMAGE_ICON, LR_SHARED, SW_SHOWNORMAL,
+                WM_SETICON,
+            },
+        },
     },
 };
 
@@ -27,6 +36,34 @@ pub fn start_as_admin() -> Result<(), String> {
 
 pub fn open_page(url: &str) -> Result<(), String> {
     execute(w!("open"), &HSTRING::from(url), &HSTRING::new())
+}
+
+/// Gives the taskbar the icon of this version.
+///
+/// Tauri only sets the small icon of the title bar. Without a large one, the
+/// taskbar uses its own cache, which can hold the icon of an older version.
+pub fn set_taskbar_icon(window: *mut std::ffi::c_void) {
+    /// The id tauri-build gives the icon of the program.
+    const ICON: PCWSTR = PCWSTR(32512 as *const u16);
+    /// Sharp up to a display scale of 200 %.
+    const SIZE: i32 = 64;
+    // SAFETY: a shared icon is never freed, and Windows checks the window.
+    unsafe {
+        let icon = GetModuleHandleW(None).and_then(|program| {
+            LoadImageW(
+                Some(program.into()),
+                ICON,
+                IMAGE_ICON,
+                SIZE,
+                SIZE,
+                LR_SHARED,
+            )
+        });
+        if let Ok(icon) = icon {
+            let (kind, icon) = (WPARAM(ICON_BIG as usize), LPARAM(icon.0 as isize));
+            SendMessageW(HWND(window), WM_SETICON, Some(kind), Some(icon));
+        }
+    }
 }
 
 fn execute(verb: PCWSTR, file: &HSTRING, arguments: &HSTRING) -> Result<(), String> {
