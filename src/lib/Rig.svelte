@@ -61,11 +61,18 @@
       paths: ["M480 708 h140 a14 14 0 0 0 14 -14 V666", "M634 666 V638 a14 14 0 0 0 -14 -14 H480"],
       hit: "M470 614h174v104H470Z",
     },
+    {
+      kind: "monitor",
+      width: 9,
+      paths: range(8).map((i) => arc(806, 384, 30, i, 8)),
+      hit: "M690 292h232v184H690Z",
+    },
   ];
 
   const has = (kind: DeviceKind) => prism.devices.some((d) => d.kind === kind);
   const desk = $derived(has("keyboard") || has("mousepad"));
   const height = $derived(desk ? 730 : 590);
+  const width = $derived(has("monitor") ? 910 : 650);
 
   /** Evenly spaced colours of a device. */
   const pick = (colors: Rgb[], i: number, n: number) => css(colors[Math.floor((i * colors.length) / n)]);
@@ -114,7 +121,7 @@
   });
 </script>
 
-<svg class="rig" viewBox="30 10 650 {height}" role="group">
+<svg class="rig" viewBox="30 10 {width} {height}" role="group">
   <defs>
     <linearGradient id="shell" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#fff" stop-opacity="0.5" />
@@ -148,12 +155,18 @@
     <rect x="474" y="618" width="166" height="96" rx="18" fill="#0c0f15" stroke="url(#shell)" stroke-width="2" />
     <rect x="543" y="642" width="28" height="46" rx="14" fill="#232a37" />
   {/if}
+  {#if has("monitor")}
+    <!-- Seen from behind, where its lights are -->
+    <path d="M794 470h24l10 112h52a7 7 0 0 1 0 14H732a7 7 0 0 1 0-14h52Z" fill="#1b212c" />
+    <rect x="694" y="296" width="224" height="176" rx="16" fill="#0c0f15" stroke="url(#shell)" stroke-width="2.5" />
+    <circle cx="806" cy="384" r="38" fill="#1b212c" />
+  {/if}
   <circle cx="262" cy="196" r="42" fill="#0a0d12" />
   <path d="M262 172 L284 212 H240 Z" fill="none" stroke="#fff" stroke-opacity="0.75" stroke-width="3" stroke-linejoin="round" />
 
   <!-- The same lights twice: a soft glow, then the sharp LEDs -->
-  <foreignObject x="30" y="10" width="650" {height}>
-    <canvas bind:this={glow} width={650 * GLOW} height={height * GLOW}></canvas>
+  <foreignObject x="30" y="10" {width} {height}>
+    <canvas bind:this={glow} width={width * GLOW} height={height * GLOW}></canvas>
   </foreignObject>
   <g fill="none" stroke-linecap="round">
     {#each drawn as { kind, width, lights } (kind)}

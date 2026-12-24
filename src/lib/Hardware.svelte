@@ -20,7 +20,7 @@
       if (detect) await prism.detect();
       report = await prism.backend.scan();
     } catch (error) {
-      report = { motherboard: null, graphics: [], usb: [], drivers: [], conflicts: [], problems: [String(error)] };
+      report = { motherboard: null, graphics: [], memory: [], usb: [], drivers: [], conflicts: [], problems: [String(error)] };
     }
   }
 
@@ -63,6 +63,22 @@
       <ul>
         {#each report.graphics as card (card.pci_id)}<li><span>{card.name}</span><code>{card.pci_id}</code></li>{:else}<li>{t.none}</li>{/each}
       </ul>
+
+      <h2>{t.memory}</h2>
+      <div>
+        <ul>
+          {#each report.memory as stick, i (i)}
+            <li class={{ known: stick.family }}>
+              <span>
+                {stick.family ?? (stick.maker || t.unnamed)}
+                {#if stick.family}<small class="soon">{t.unsupported}</small>{/if}
+              </span>
+              <code>{stick.part}</code>
+            </li>
+          {:else}<li>{t.none}</li>{/each}
+        </ul>
+        {#if report.memory.some((stick) => stick.family)}<p class="soft">{t.memoryHint}</p>{/if}
+      </div>
 
       <h2>{t.usb}</h2>
       <ul>

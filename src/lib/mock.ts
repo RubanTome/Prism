@@ -21,6 +21,7 @@ const devices = [
   { ...device("case", "ARGB header 2", 24), id: "aura-header-2", max_leds: 120, simulated: false },
   device("keyboard", "Keyboard", 108),
   device("mousepad", "Mouse mat", 2),
+  device("monitor", "Monitor", 1),
 ];
 
 let lighting: LightingState = {
@@ -56,10 +57,11 @@ export const mock: Backend = {
   scan: async () => ({
     motherboard: "Example Board X",
     graphics: [{ name: "Example GPU", pci_id: "PCI\\VEN_0000&DEV_0000" }],
+    memory: [{ maker: "Corsair", part: "CMW16GX4M2C3200C16", family: "Corsair Vengeance RGB Pro" }],
     usb: [
       { vendor_id: 0x0b05, product_id: 0x19af, usage_page: 0xff72, usage: 0xa1, interface: 2, name: "AURA LED Controller", family: "ASUS Aura motherboard", supported: true },
       { vendor_id: 0x046d, product_id: 0xc548, usage_page: 1, usage: 6, interface: 0, name: "USB Receiver", family: null, supported: false },
-      { vendor_id: 0x1044, product_id: 0x7a46, usage_page: 0xff00, usage: 1, interface: 1, name: "USB-MASS STORAGE", family: "Gigabyte AORUS Liquid Cooler", supported: false },
+      { vendor_id: 0x1044, product_id: 0x7a46, usage_page: 0xff00, usage: 1, interface: 1, name: "USB-MASS STORAGE", family: "Gigabyte AORUS Liquid Cooler", supported: true },
     ],
     drivers: ["ASUS Aura: 19AF ready, firmware EXAMPLE"],
     conflicts: ["SignalRGB"],
