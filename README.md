@@ -16,7 +16,10 @@ One Windows app for every RGB light in a gaming PC: same colors everywhere, low 
 | Ducky One 2 RGB, One 2 RGB TKL, Shine 7 | New, to be confirmed on hardware |
 | SteelSeries QcK Prism cloth mouse mats | New, to be confirmed on hardware |
 | Gigabyte AORUS RTX 3070 Ti MASTER | New, to be confirmed on hardware |
-| Gigabyte AORUS liquid coolers, Corsair memory, Logitech | Planned |
+| Gigabyte AORUS Liquid Cooler 240, 280, 360 | New, to be confirmed on hardware |
+| Alienware AW2521HF and AW2521HFL monitors | New, to be confirmed on hardware |
+| Corsair RGB memory | Recognized, control needs a system driver |
+| Logitech mice | Planned |
 | Built-in updates | Planned |
 | Home Assistant through MQTT | Planned |
 | LCD screens on coolers and graphics cards | Planned, needs protocol research |

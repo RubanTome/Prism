@@ -15,7 +15,7 @@ export type Effect =
   | "musicSpectrum"
   | "musicMeter";
 export type Source = "single" | "rainbow" | "palette";
-export type DeviceKind = "motherboard" | "memory" | "gpu" | "cooler" | "case" | "keyboard" | "mousepad" | "other";
+export type DeviceKind = "motherboard" | "memory" | "gpu" | "cooler" | "case" | "keyboard" | "mousepad" | "monitor" | "other";
 export type ColorOrder = "rgb" | "rbg" | "grb" | "gbr" | "brg" | "bgr";
 export type Frame = Record<string, Rgb[]>;
 
@@ -62,6 +62,7 @@ export interface Snapshot {
 export interface HardwareReport {
   motherboard: string | null;
   graphics: { name: string; pci_id: string }[];
+  memory: { maker: string; part: string; family: string | null }[];
   usb: {
     vendor_id: number;
     product_id: number;

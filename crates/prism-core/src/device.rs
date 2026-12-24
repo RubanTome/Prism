@@ -12,6 +12,7 @@ pub enum DeviceKind {
     Case,
     Keyboard,
     Mousepad,
+    Monitor,
     Other,
 }
 

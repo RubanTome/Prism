@@ -3,6 +3,8 @@
 //! Each driver only opens hardware whose ids match exactly, and never writes
 //! to the permanent memory of a device: a restart brings back its own lighting.
 
+pub mod alienware;
+pub mod aorus_cooler;
 pub mod aura;
 pub mod ducky;
 pub mod hid;
@@ -29,8 +31,10 @@ pub fn detect() -> Detection {
         Box::new(aura::Aura),
         #[cfg(windows)]
         Box::new(gigabyte_gpu::GigabyteGpu),
+        Box::new(aorus_cooler::AorusCooler),
         Box::new(ducky::Ducky),
         Box::new(steelseries::SteelSeries),
+        Box::new(alienware::Alienware),
     ];
     let mut all = Detection::default();
     for provider in providers {
