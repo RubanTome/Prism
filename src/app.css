@@ -1,0 +1,73 @@
+:root {
+  --wall: #1b2029;
+  --wall-lit: #333c4c;
+  --ink: #f3f6fb;
+  --ink-soft: #bcc6d6;
+  --metal: #10141b;
+  --edge: rgb(255 255 255 / 0.16);
+
+  color: var(--ink);
+  background: var(--wall);
+  font:
+    450 14px/1.45 "Mona Sans Variable",
+    "Segoe UI Variable Text",
+    sans-serif;
+  color-scheme: dark;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  overflow: hidden;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+h1,
+h2 {
+  font-weight: 640;
+  font-stretch: 118%;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+
+/* A slab of glass. The bent backdrop comes from lib/glass.ts. */
+.glass {
+  position: relative;
+  background: linear-gradient(160deg, rgb(58 68 84 / 0.44), rgb(20 25 34 / 0.56) 55%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.42),
+    inset 1px 0 0 rgb(255 255 255 / 0.12),
+    inset -1px 0 0 rgb(255 255 255 / 0.12),
+    inset 0 -1px 0 rgb(255 255 255 / 0.14),
+    0 18px 50px rgb(6 9 14 / 0.38);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}

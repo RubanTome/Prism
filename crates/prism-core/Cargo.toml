@@ -1,0 +1,19 @@
+[package]
+name = "prism-core"
+description = "Device model, lighting engine and hardware detection for Prism"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
+winreg = "0.56"
+
+[dev-dependencies]
+serde_json.workspace = true

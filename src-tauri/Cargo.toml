@@ -1,0 +1,19 @@
+[package]
+name = "prism"
+description = "Control every RGB light of a gaming PC from one place"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+prism-core = { path = "../crates/prism-core" }
+serde.workspace = true
+serde_json.workspace = true
+sys-locale = "0.3"
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
