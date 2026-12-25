@@ -2,8 +2,8 @@ import { connect, type Backend } from "./api";
 import { t } from "./i18n";
 import type { ColorOrder, CustomMode, DeviceInfo, Frame, HomeForm, HomeStatus, Lighting, LightingState, UpdateStatus } from "./types";
 
-/** Enough for smooth light without keeping the interface busy. */
-const FRAME_INTERVAL = 40;
+/** The engine sets the pace, 30 times a second. This only leaves it time to breathe. */
+const FRAME_INTERVAL = 10;
 
 class Prism {
   ready = $state(false);

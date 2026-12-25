@@ -364,9 +364,10 @@ export class SceneRenderer {
   #thirds = new Float32Array(ROWS * 9);
   #ready = false;
 
-  /** Fails when the browser has no WebGL. */
+  /** Fails when the browser has no fast WebGL. */
   constructor(readonly canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext("webgl2", { antialias: true, alpha: true, premultipliedAlpha: true });
+    // Without a graphics card the processor would do all the work, and freeze the window.
+    const gl = canvas.getContext("webgl2", { antialias: true, alpha: true, premultipliedAlpha: true, failIfMajorPerformanceCaveat: true });
     if (!gl) throw new Error("WebGL 2 is not available");
     this.#gl = gl;
   }
