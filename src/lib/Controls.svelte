@@ -5,6 +5,8 @@
   import { glass } from "./glass";
   import { t } from "./i18n";
   import { prism } from "./prism.svelte";
+  import ScreenPanel from "./ScreenPanel.svelte";
+  import { screens } from "./screens.svelte";
   import type { ColorOrder, Effect, Lighting, Rgb, Source } from "./types";
 
   const MAX_PALETTE = 8;
@@ -14,6 +16,9 @@
   const light = $derived(prism.current);
   const device = $derived(prism.devices.find((d) => d.id === prism.selected));
   const delay = $derived(device ? (prism.lighting.delays[device.id] ?? 0) : 0);
+  const lcd = $derived(screens.of(device?.id));
+  /** The tab of the devices that have both lights and a screen. */
+  let tab = $state<"lights" | "screen">("lights");
   const own = $derived(!!device && device.id in prism.lighting.overrides);
   /** Null stands for the flames, which only fire has. */
   const source = $derived(light.source ?? (light.effect === "fire" ? null : (usual[light.effect] ?? "single")));
@@ -134,115 +139,129 @@
 <aside class="glass" {@attach glass()}>
   <header>
     <h1>{device ? prism.label(device) : t.everything}</h1>
-    <canvas class="live" width="576" height="96" aria-hidden="true" {@attach strip}></canvas>
-    {#if device}
-      <label class="follow">
-        <input type="checkbox" role="switch" checked={!prism.lighting.off.includes(device.id)} onchange={(e) => prism.setOff(device.id, !e.currentTarget.checked)} />
-        {t.deviceOn}
-      </label>
-      <label class="follow">
-        <input type="checkbox" role="switch" checked={!own} onchange={(e) => prism.setFollows(device.id, e.currentTarget.checked)} />
-        {t.follows}
-      </label>
-    {:else if prism.overrideCount}
-      <button class="resync" onclick={() => prism.resync()}>{t.resync}</button>
+    {#if lcd}
+      <div class="sources" role="radiogroup" aria-label={device && prism.label(device)}>
+        {#each ["lights", "screen"] as const as id (id)}
+          <label class={{ active: tab === id }}><input type="radio" name="tab" checked={tab === id} onchange={() => (tab = id)} />{t[id]}</label>
+        {/each}
+      </div>
     {/if}
   </header>
 
-  <div class="effects" role="radiogroup" aria-label={t.effect}>
-    {#each effects as { id, bars } (id)}
-      <label class={{ active: light.effect === id }}>
-        <input type="radio" name="effect" checked={light.effect === id} onchange={() => prism.edit({ effect: id, source: null })} />
-        <span>{#each bars as level, i (i)}<i style:height="{3 + level * 23}px" style:opacity={level ? 1 : 0.25} style:background={level ? barColor(id, i) : "#fff"}></i>{/each}</span>
-        {t[id]}
-      </label>
-    {/each}
-  </div>
-
-  {#if light.effect.startsWith("music")}<p class="hint">{t.followsMusic}</p>{/if}
-
-  <div class="sources" role="radiogroup" aria-label={t.source}>
-    {#each sources as id (id)}
-      <label class={{ active: source === id }}>
-        <input type="radio" name="source" checked={source === id} onchange={() => setSource(id)} />
-        {id ? t[id] : t.embers}
-      </label>
-    {/each}
-  </div>
-
-  {#if source === "palette"}
-    <div class="palette">
-      {#each light.palette as color, i (i)}
-        <button class={{ active: i === slot }} aria-pressed={i === slot} aria-label="{t.paletteColor} {i + 1}" style:background={css(color)} onclick={() => (edited = i)}></button>
-      {/each}
-      {#if light.palette.length < MAX_PALETTE}<button class="tool" aria-label={t.addColor} title={t.addColor} onclick={addColor}>+</button>{/if}
-      {#if light.palette.length > 1}
-        <button class="tool" aria-label={t.removeColor} title={t.removeColor} onclick={() => prism.edit({ palette: light.palette.filter((_, i) => i !== slot) })}>−</button>
+  {#if lcd && tab === "screen"}
+    {#key lcd.info.id}<ScreenPanel status={lcd} />{/key}
+  {:else}
+    <div class="head">
+      <canvas class="live" width="576" height="96" aria-hidden="true" {@attach strip}></canvas>
+      {#if device}
+        <label class="follow">
+          <input type="checkbox" role="switch" checked={!prism.lighting.off.includes(device.id)} onchange={(e) => prism.setOff(device.id, !e.currentTarget.checked)} />
+          {t.deviceOn}
+        </label>
+        <label class="follow">
+          <input type="checkbox" role="switch" checked={!own} onchange={(e) => prism.setFollows(device.id, e.currentTarget.checked)} />
+          {t.follows}
+        </label>
+      {:else if prism.overrideCount}
+        <button class="resync" onclick={() => prism.resync()}>{t.resync}</button>
       {/if}
     </div>
-  {/if}
-  {#if source === "single" || source === "palette"}
-    <ColorField value={source === "palette" ? light.palette[slot] : light.color} onchange={recolor} />
-  {/if}
 
-  <label class="slider" style:--tint={tint}>
-    <span>{t.brightness}<output>{Math.round(light.brightness * 100)} %</output></span>
-    <input type="range" min="0" max="1" step="0.01" value={light.brightness} style:--fill={light.brightness} oninput={(e) => prism.edit({ brightness: e.currentTarget.valueAsNumber })} />
-  </label>
-  {#if light.effect !== "static"}
-    <label class="slider">
-      <span>{t.speed}<output>{Math.round(light.speed * 100)} %</output></span>
-      <input type="range" min="0" max="1" step="0.01" value={light.speed} style:--fill={light.speed} oninput={(e) => prism.edit({ speed: e.currentTarget.valueAsNumber })} />
-    </label>
-  {/if}
-
-  {#if device && (device.max_leds || !device.simulated)}
-    <details bind:open={settingsOpen}>
-      <summary>{t.deviceSettings}</summary>
-      {#if device.max_leds}
-        <label class="slider">
-          <span>{t.ledCount}<output>{prism.ledCount(device)}</output></span>
-          <input type="range" min="1" max={device.max_leds} step="1" value={prism.ledCount(device)} style:--fill={(prism.ledCount(device) - 1) / (device.max_leds - 1)} oninput={(e) => prism.setLedCount(device.id, e.currentTarget.valueAsNumber)} />
-          <small class="hint">{t.ledCountHint}</small>
+    <div class="effects" role="radiogroup" aria-label={t.effect}>
+      {#each effects as { id, bars } (id)}
+        <label class={{ active: light.effect === id }}>
+          <input type="radio" name="effect" checked={light.effect === id} onchange={() => prism.edit({ effect: id, source: null })} />
+          <span>{#each bars as level, i (i)}<i style:height="{3 + level * 23}px" style:opacity={level ? 1 : 0.25} style:background={level ? barColor(id, i) : "#fff"}></i>{/each}</span>
+          {t[id]}
         </label>
-      {/if}
+      {/each}
+    </div>
 
-      {#if !device.simulated}
-        <label class="slider">
-          <span>{t.delay}<output>{delay} ms</output></span>
-          <input type="range" min="0" max={MAX_DELAY} step="10" value={delay} style:--fill={delay / MAX_DELAY} oninput={(e) => prism.setDelay(device.id, e.currentTarget.valueAsNumber)} />
-          <small class="hint">{t.delayHint}</small>
-        </label>
-        <label class="order">
-          <span>{t.colorOrder}</span>
-          <select value={prism.lighting.color_orders[device.id] ?? "rgb"} onchange={(e) => prism.setColorOrder(device.id, e.currentTarget.value as ColorOrder)}>
-            {#each orders as order (order)}<option value={order}>{order.toUpperCase()}</option>{/each}
-          </select>
-          <small class="hint">{t.colorOrderHint}</small>
-        </label>
-      {/if}
-    </details>
-  {/if}
+    {#if light.effect.startsWith("music")}<p class="hint">{t.followsMusic}</p>{/if}
 
-  <section>
-    <h2>{t.modes}</h2>
-    {#if prism.lighting.modes.length}
-      <ul>
-        {#each prism.lighting.modes as mode (mode.name)}
-          <li class={{ active: same(mode.lighting, light) }}>
-            <button onclick={() => prism.edit($state.snapshot(mode.lighting) as Lighting)}><i style:background={modeColors(mode.lighting)}></i><span>{mode.name}</span></button>
-            <button class="delete" aria-label="{t.deleteMode} {mode.name}" title={t.deleteMode} onclick={() => prism.deleteMode(mode.name)}>×</button>
-          </li>
+    <div class="sources" role="radiogroup" aria-label={t.source}>
+      {#each sources as id (id)}
+        <label class={{ active: source === id }}>
+          <input type="radio" name="source" checked={source === id} onchange={() => setSource(id)} />
+          {id ? t[id] : t.embers}
+        </label>
+      {/each}
+    </div>
+
+    {#if source === "palette"}
+      <div class="palette">
+        {#each light.palette as color, i (i)}
+          <button class={{ active: i === slot }} aria-pressed={i === slot} aria-label="{t.paletteColor} {i + 1}" style:background={css(color)} onclick={() => (edited = i)}></button>
         {/each}
-      </ul>
-    {:else}
-      <p class="hint">{t.modesHint}</p>
+        {#if light.palette.length < MAX_PALETTE}<button class="tool" aria-label={t.addColor} title={t.addColor} onclick={addColor}>+</button>{/if}
+        {#if light.palette.length > 1}
+          <button class="tool" aria-label={t.removeColor} title={t.removeColor} onclick={() => prism.edit({ palette: light.palette.filter((_, i) => i !== slot) })}>−</button>
+        {/if}
+      </div>
     {/if}
-    <form onsubmit={save}>
-      <input bind:value={name} maxlength="40" placeholder={t.modeName} aria-label={t.modeName} />
-      <button disabled={!name.trim()}>{t.save}</button>
-    </form>
-  </section>
+    {#if source === "single" || source === "palette"}
+      <ColorField value={source === "palette" ? light.palette[slot] : light.color} onchange={recolor} />
+    {/if}
+
+    <label class="slider" style:--tint={tint}>
+      <span>{t.brightness}<output>{Math.round(light.brightness * 100)} %</output></span>
+      <input type="range" min="0" max="1" step="0.01" value={light.brightness} style:--fill={light.brightness} oninput={(e) => prism.edit({ brightness: e.currentTarget.valueAsNumber })} />
+    </label>
+    {#if light.effect !== "static"}
+      <label class="slider">
+        <span>{t.speed}<output>{Math.round(light.speed * 100)} %</output></span>
+        <input type="range" min="0" max="1" step="0.01" value={light.speed} style:--fill={light.speed} oninput={(e) => prism.edit({ speed: e.currentTarget.valueAsNumber })} />
+      </label>
+    {/if}
+
+    {#if device && (device.max_leds || !device.simulated)}
+      <details bind:open={settingsOpen}>
+        <summary>{t.deviceSettings}</summary>
+        {#if device.max_leds}
+          <label class="slider">
+            <span>{t.ledCount}<output>{prism.ledCount(device)}</output></span>
+            <input type="range" min="1" max={device.max_leds} step="1" value={prism.ledCount(device)} style:--fill={(prism.ledCount(device) - 1) / (device.max_leds - 1)} oninput={(e) => prism.setLedCount(device.id, e.currentTarget.valueAsNumber)} />
+            <small class="hint">{t.ledCountHint}</small>
+          </label>
+        {/if}
+
+        {#if !device.simulated}
+          <label class="slider">
+            <span>{t.delay}<output>{delay} ms</output></span>
+            <input type="range" min="0" max={MAX_DELAY} step="10" value={delay} style:--fill={delay / MAX_DELAY} oninput={(e) => prism.setDelay(device.id, e.currentTarget.valueAsNumber)} />
+            <small class="hint">{t.delayHint}</small>
+          </label>
+          <label class="order">
+            <span>{t.colorOrder}</span>
+            <select value={prism.lighting.color_orders[device.id] ?? "rgb"} onchange={(e) => prism.setColorOrder(device.id, e.currentTarget.value as ColorOrder)}>
+              {#each orders as order (order)}<option value={order}>{order.toUpperCase()}</option>{/each}
+            </select>
+            <small class="hint">{t.colorOrderHint}</small>
+          </label>
+        {/if}
+      </details>
+    {/if}
+
+    <section>
+      <h2>{t.modes}</h2>
+      {#if prism.lighting.modes.length}
+        <ul>
+          {#each prism.lighting.modes as mode (mode.name)}
+            <li class={{ active: same(mode.lighting, light) }}>
+              <button onclick={() => prism.edit($state.snapshot(mode.lighting) as Lighting)}><i style:background={modeColors(mode.lighting)}></i><span>{mode.name}</span></button>
+              <button class="delete" aria-label="{t.deleteMode} {mode.name}" title={t.deleteMode} onclick={() => prism.deleteMode(mode.name)}>×</button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="hint">{t.modesHint}</p>
+      {/if}
+      <form onsubmit={save}>
+        <input bind:value={name} maxlength="40" placeholder={t.modeName} aria-label={t.modeName} />
+        <button disabled={!name.trim()}>{t.save}</button>
+      </form>
+    </section>
+  {/if}
 </aside>
 
 <style>
@@ -276,7 +295,8 @@
   aside > :global(*) {
     flex: none;
   }
-  header {
+  header,
+  .head {
     display: grid;
     gap: 12px;
   }
@@ -288,39 +308,6 @@
   }
   h1 {
     font-size: 23px;
-  }
-  .follow {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    cursor: pointer;
-  }
-  .follow input {
-    appearance: none;
-    width: 40px;
-    height: 24px;
-    border-radius: 12px;
-    background: rgb(10 14 20 / 0.5);
-    box-shadow: inset 0 0 0 1px var(--edge);
-    cursor: pointer;
-    transition: background 160ms;
-  }
-  .follow input::before {
-    content: "";
-    display: block;
-    width: 18px;
-    height: 18px;
-    margin: 3px;
-    border-radius: 50%;
-    background: var(--ink-soft);
-    transition: translate 160ms;
-  }
-  .follow input:checked {
-    background: var(--ink);
-  }
-  .follow input:checked::before {
-    translate: 16px 0;
-    background: var(--metal);
   }
   .resync {
     justify-self: start;
@@ -354,8 +341,7 @@
     color: var(--ink);
     background: rgb(255 255 255 / 0.1);
   }
-  .effects label:has(:focus-visible),
-  .sources label:has(:focus-visible) {
+  .effects label:has(:focus-visible) {
     outline: 2px solid var(--ink);
   }
   .effects label.active {
@@ -363,14 +349,7 @@
     background: rgb(4 6 10 / 0.6);
     box-shadow: 0 0 0 2px var(--ink);
   }
-  .sources .active,
-  li.active {
-    color: var(--ink);
-    background: rgb(255 255 255 / 0.17);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3);
-  }
-  .effects input,
-  .sources input {
+  .effects input {
     position: absolute;
     opacity: 0;
     pointer-events: none;
@@ -385,28 +364,6 @@
   .effects i {
     width: 4px;
     border-radius: 2px;
-  }
-  .hint {
-    font-size: 12.5px;
-    color: var(--ink-soft);
-  }
-  .sources {
-    display: flex;
-    gap: 4px;
-    padding: 4px;
-    border-radius: 18px;
-    background: rgb(10 14 20 / 0.35);
-  }
-  .sources label {
-    flex: 1;
-    padding: 5px 0;
-    border-radius: 14px;
-    text-align: center;
-    font-size: 12.5px;
-    font-weight: 540;
-    white-space: nowrap;
-    color: var(--ink-soft);
-    cursor: pointer;
   }
   .palette {
     display: flex;
@@ -476,6 +433,11 @@
     border-radius: 16px;
     background: rgb(255 255 255 / 0.08);
   }
+  li.active {
+    color: var(--ink);
+    background: rgb(255 255 255 / 0.17);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3);
+  }
   li button {
     display: flex;
     align-items: center;
@@ -543,58 +505,5 @@
     grid-column: 1 / -1;
     font-weight: 450;
   }
-  select {
-    height: 34px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: 17px;
-    font: inherit;
-    color: inherit;
-    background: rgb(10 14 20 / 0.45);
-    box-shadow: inset 0 0 0 1px var(--edge);
-    cursor: pointer;
-  }
-  option {
-    color: var(--ink);
-    background: #1b212c;
-  }
-  .slider {
-    display: grid;
-    gap: 5px;
-  }
-  .slider span {
-    display: flex;
-    justify-content: space-between;
-    font-weight: 540;
-  }
-  output {
-    color: var(--ink-soft);
-    font-variant-numeric: tabular-nums;
-  }
-  .slider input {
-    appearance: none;
-    display: block;
-    width: 100%;
-    height: 24px;
-    border-radius: 12px;
-    background: none;
-    cursor: pointer;
-  }
-  .slider input::-webkit-slider-runnable-track {
-    height: 10px;
-    border-radius: 5px;
-    background:
-      linear-gradient(90deg, transparent calc(12px + var(--fill) * (100% - 24px)), #10151e 0),
-      linear-gradient(90deg, var(--tint, #8d9ab0, #f3f6fb));
-    box-shadow: 0 0 0 1px var(--edge);
-  }
-  .slider input::-webkit-slider-thumb {
-    appearance: none;
-    width: 24px;
-    height: 24px;
-    margin-top: -7px;
-    border-radius: 50%;
-    background: #fff;
-    box-shadow: 0 2px 8px rgb(6 9 14 / 0.55);
-  }
+
 </style>

@@ -45,6 +45,9 @@ impl DeviceInfo {
 pub enum DeviceError {
     #[error("device communication failed: {0}")]
     Io(String),
+    /// Not a failure: Prism closes, or something newer must be sent.
+    #[error("stopped")]
+    Stopped,
 }
 
 /// A controllable piece of hardware.

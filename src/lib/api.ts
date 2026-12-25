@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { DeviceInfo, Frame, HardwareReport, HomeForm, HomeStatus, LightingState, Snapshot, UpdateStatus } from "./types";
+import type { DeviceInfo, Frame, HardwareReport, HomeForm, HomeStatus, LightingState, ScreenState, ScreenStatus, Snapshot, UpdateStatus } from "./types";
 
 export interface Backend {
   snapshot(): Promise<Snapshot>;
@@ -23,6 +23,17 @@ export interface Backend {
   /** Saves how to reach Home Assistant, then connects or disconnects. */
   setHome(form: HomeForm): Promise<void>;
   onHomeChanged(handler: (status: HomeStatus) => void): void;
+  screens(): Promise<ScreenStatus[]>;
+  setScreen(id: string, state: ScreenState): Promise<void>;
+  /** Keeps and sends a picture: RGB565 frames in a row, upright, then turned by quarters. */
+  setScreenPicture(id: string, delay: number, turn: number, pixels: Uint8Array): Promise<void>;
+  /** Sends the last picture again, after a failure. */
+  sendScreenPicture(id: string): Promise<void>;
+  /** Drops the picture, and stops sending it. */
+  forgetScreenPicture(id: string): Promise<void>;
+  /** Empty when there is none. */
+  screenPicture(id: string): Promise<ArrayBuffer>;
+  onScreenChanged(handler: (status: ScreenStatus) => void): void;
   window(action: "minimize" | "toggleMaximize" | "close"): void;
 }
 
@@ -46,6 +57,16 @@ const tauri: Backend = {
   setHome: (form) => invoke("set_home", { form }),
   onHomeChanged: (handler) => {
     void listen<HomeStatus>("home-changed", (event) => handler(event.payload));
+  },
+  screens: () => invoke("get_screens"),
+  setScreen: (id, state) => invoke("set_screen", { id, state }),
+  setScreenPicture: (screen, delay, turn, pixels) =>
+    invoke("set_screen_picture", pixels, { headers: { screen, delay: String(delay), turn: String(turn) } }),
+  sendScreenPicture: (id) => invoke("send_screen_picture", { id }),
+  forgetScreenPicture: (id) => invoke("forget_screen_picture", { id }),
+  screenPicture: (id) => invoke("get_screen_picture", { id }),
+  onScreenChanged: (handler) => {
+    void listen<ScreenStatus>("screen-changed", (event) => handler(event.payload));
   },
   window: (action) => void getCurrentWindow()[action](),
 };

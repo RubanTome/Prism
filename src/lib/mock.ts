@@ -1,7 +1,7 @@
 // Development only: lets `npm run dev` show the interface without the Rust side.
 import type { Backend } from "./api";
 import { hueToRgb } from "./color";
-import type { DeviceInfo, DeviceKind, Frame, HomeStatus, LightingState, Rgb, UpdateStatus } from "./types";
+import type { DeviceInfo, DeviceKind, Frame, HomeStatus, LightingState, Reading, Rgb, ScreenInfo, ScreenStatus, UpdateStatus } from "./types";
 
 const device = (kind: DeviceKind, name: string, leds: number): DeviceInfo => ({
   id: `demo-${kind}`,
@@ -42,6 +42,29 @@ let update: UpdateStatus = { step: "available", version: "9.9.9", progress: 0, p
 let showUpdate = (_: UpdateStatus) => {};
 const setUpdate = (change: Partial<UpdateStatus>) => showUpdate((update = { ...update, ...change }));
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const gpuReadings: Reading[] = ["temperature", "clock", "usage", "fan", "memoryClock", "memoryUsage", "power"];
+const screen = (info: ScreenInfo): ScreenStatus => ({
+  info,
+  state: { on: true, content: "readings", look: 0, readings: ["temperature", "fan", "name"], seconds: 5, color: [0, 255, 255], turn: 0, cycle: ["readings", "picture"] },
+  configured: false,
+  picture: null,
+  progress: null,
+  error: null,
+  readings: {},
+});
+let screens = [
+  screen({ id: "demo-gpu", width: 320, height: 170, round: false, looks: [gpuReadings, gpuReadings, gpuReadings], tinted: false, contents: ["readings", "picture", "mascot", "cycle"], can_turn_off: true, max_frames: 60, turns: [0, 2], times: { picture: 35, animation: 130, frame: 20 } }),
+  screen({ id: "demo-cooler", width: 320, height: 320, round: true, looks: [["temperature", "clock", "name"], ["temperature", "clock", "name"], ["temperature", "clock", "name"], ["temperature", "clock", "fan", "pump", "threads", "name"]], tinted: true, contents: ["readings", "picture"], can_turn_off: false, max_frames: 1, turns: [0, 1, 2, 3], times: { picture: 52, animation: 52, frame: 0 } }),
+];
+const pictures: Record<string, Uint8Array<ArrayBuffer>> = {};
+let showScreen = (_: ScreenStatus) => {};
+function setScreen(id: string, change: Partial<ScreenStatus>) {
+  screens = screens.map((s) => (s.info.id === id ? { ...s, ...change } : s));
+  showScreen(screens.find((s) => s.info.id === id)!);
+}
+const getScreen = (id: string) => screens.find((s) => s.info.id === id)!;
+let sending = 0;
 
 let lastFrame = "";
 let frameNumber = 0;
@@ -113,6 +136,34 @@ export const mock: Backend = {
   },
   onHomeChanged: (handler) => {
     showHome = handler;
+  },
+  screens: async () => screens,
+  setScreen: async (id, state) => setScreen(id, { state, configured: true, readings: { temperature: 52, clock: 1905, usage: 64, fan: 1480, memoryClock: 9501, memoryUsage: 38, power: 214, threads: 16, pump: 2420 } }),
+  setScreenPicture: async (id, delay, turn, pixels) => {
+    const { info, state, picture } = getScreen(id);
+    pictures[id] = pixels.slice();
+    const next = { frames: pixels.length / (info.width * info.height * 2), delay, sent: false, number: (picture?.number ?? 0) + 1 };
+    setScreen(id, { state: { ...state, turn, content: "picture", on: true }, configured: true, error: null, picture: next });
+    void mock.sendScreenPicture(id);
+  },
+  sendScreenPicture: async (id) => {
+    const mine = ++sending;
+    for (let progress = 0; progress < 1; progress += 0.02) {
+      setScreen(id, { progress, error: null });
+      await wait(80);
+      if (mine !== sending) return;
+    }
+    const { picture } = getScreen(id);
+    setScreen(id, { progress: null, picture: picture && { ...picture, sent: true } });
+  },
+  forgetScreenPicture: async (id) => {
+    sending++;
+    delete pictures[id];
+    setScreen(id, { picture: null, progress: null, error: null, state: { ...getScreen(id).state, content: "readings" } });
+  },
+  screenPicture: async (id) => pictures[id]?.buffer ?? new ArrayBuffer(0),
+  onScreenChanged: (handler) => {
+    showScreen = handler;
   },
   window: () => {},
 };

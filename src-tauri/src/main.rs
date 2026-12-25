@@ -2,6 +2,7 @@
 
 mod home;
 mod memory;
+mod screens;
 mod store;
 mod system;
 mod tray;
@@ -13,7 +14,7 @@ use prism_core::{
     drivers,
     engine::Frame,
     scan::{self, HardwareReport},
-    DeviceInfo, Engine, LightingState, Provider,
+    DeviceInfo, Engine, LightingState, Provider, Screens,
 };
 use serde::Serialize;
 use std::{
@@ -38,6 +39,8 @@ const FRAME_PATIENCE: Duration = Duration::from_secs(20);
 struct Prism {
     /// None only while devices are being searched for again.
     engine: Mutex<Option<Engine>>,
+    /// None while devices are being searched for again.
+    screens: Mutex<Option<Screens>>,
     detecting: Mutex<()>,
     /// What the drivers said during the last search.
     notes: Mutex<Vec<String>>,
@@ -76,12 +79,13 @@ impl Prism {
     }
 
     /// Closes every device, then looks for them again.
-    fn detect(&self) {
+    fn detect(&self, app: &AppHandle) {
         let _one_at_a_time = lock(&self.detecting);
         // Released during the search, because the window keeps reading the engine.
-        let old = lock(&self.engine).take();
+        let old = (lock(&self.engine).take(), lock(&self.screens).take());
         drop(old);
-        let (new, notes) = start_engine(self.lighting());
+        let (new, screens, notes) = start(app, self.lighting());
+        *lock(&self.screens) = Some(screens);
         *lock(&self.notes) = notes;
         let mut engine = lock(&self.engine);
         // The lighting may have changed during the search.
@@ -96,12 +100,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Uses real devices when there are any, demonstration devices otherwise.
-fn start_engine(lighting: LightingState) -> (Engine, Vec<String>) {
+fn start(app: &AppHandle, lighting: LightingState) -> (Engine, Screens, Vec<String>) {
     let mut found = drivers::detect();
     if found.devices.is_empty() {
-        found.devices = DemoProvider.detect().unwrap_or_default().devices;
+        let demo = DemoProvider.detect().unwrap_or_default();
+        (found.devices, found.screens) = (demo.devices, demo.screens);
     }
-    (Engine::start(found.devices, lighting), found.notes)
+    let screens = screens::start(app, found.screens);
+    (Engine::start(found.devices, lighting), screens, found.notes)
 }
 
 #[derive(Serialize)]
@@ -143,12 +149,14 @@ async fn scan_hardware(prism: State<'_, Prism>) -> Result<HardwareReport, ()> {
     report.drivers = lock(&prism.notes).clone();
     report.drivers.extend(prism.read(Engine::timings));
     report.problems.extend(prism.read(Engine::failures));
+    let screens = lock(&prism.screens).as_ref().map(Screens::failures);
+    report.problems.extend(screens.unwrap_or_default());
     Ok(report)
 }
 
 #[tauri::command]
-async fn detect_devices(prism: State<'_, Prism>) -> Result<Vec<DeviceInfo>, ()> {
-    prism.detect();
+async fn detect_devices(app: AppHandle, prism: State<'_, Prism>) -> Result<Vec<DeviceInfo>, ()> {
+    prism.detect(&app);
     Ok(prism.read(|engine| engine.devices().to_vec()))
 }
 
@@ -239,10 +247,11 @@ fn main() -> ExitCode {
         .setup(move |app| {
             let store = Store::open(app.path().app_config_dir()?);
             let lighting = store.load();
-            let (engine, mut notes) = start_engine(lighting.clone());
+            let (engine, screens, mut notes) = start(app.handle(), lighting.clone());
             notes.extend(setup.err().map(|e| format!("Memory setup: {e}")));
             app.manage(Prism {
                 engine: Mutex::new(Some(engine)),
+                screens: Mutex::new(Some(screens)),
                 detecting: Mutex::new(()),
                 notes: Mutex::new(notes),
                 lighting: Mutex::new(lighting),
@@ -271,6 +280,12 @@ fn main() -> ExitCode {
             scan_hardware,
             detect_devices,
             enable_memory,
+            screens::get_screens,
+            screens::set_screen,
+            screens::set_screen_picture,
+            screens::send_screen_picture,
+            screens::forget_screen_picture,
+            screens::get_screen_picture,
             home::get_home,
             home::set_home,
             update::get_update,
@@ -286,6 +301,7 @@ fn main() -> ExitCode {
             } => api.prevent_exit(),
             RunEvent::Exit => {
                 let prism = app.state::<Prism>();
+                *lock(&prism.screens) = None;
                 *lock(&prism.engine) = None;
                 prism.store.flush();
             }

@@ -3,9 +3,12 @@
 //! Ported from OpenRGB, GigabyteRGBFusion2GPUController.
 //! SPDX-License-Identifier: GPL-2.0-or-later
 
-use super::{nvapi, Detection};
+use super::{gigabyte_lcd, nvapi, Detection};
 use crate::{Device, DeviceError, DeviceInfo, DeviceKind, Provider, Rgb, Zone};
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 struct Model {
     device: u16,
@@ -61,7 +64,16 @@ impl Provider for GigabyteGpu {
                         .notes
                         .push(format!("{ids} ready, controller {version:02X?}"));
                     let number = found.devices.len();
-                    found.devices.push(Box::new(Card::new(gpu, model, number)));
+                    let gpu = Arc::new(Mutex::new(gpu));
+                    let card = Card::new(Arc::clone(&gpu), model, number);
+                    match gigabyte_lcd::find(&gpu, &card.info.id) {
+                        Ok((screen, firmware)) => {
+                            found.notes.push(format!("{ids} screen ready, {firmware}"));
+                            found.screens.push(screen);
+                        }
+                        Err(e) => found.notes.push(format!("{ids} screen: {e}")),
+                    }
+                    found.devices.push(Box::new(card));
                 }
                 Err(e) => found.notes.push(format!("{ids}: {e}")),
             }
@@ -84,7 +96,8 @@ fn identify(gpu: &nvapi::Gpu, address: u8) -> Result<[u8; 4], DeviceError> {
 
 struct Card {
     info: DeviceInfo,
-    gpu: nvapi::Gpu,
+    /// Shared with the screen of the card, on the same bus.
+    gpu: Arc<Mutex<nvapi::Gpu>>,
     address: u8,
     /// Colours the card shows, or None when that is not certain.
     shown: Option<[Rgb; ZONES]>,
@@ -92,7 +105,7 @@ struct Card {
 }
 
 impl Card {
-    fn new(gpu: nvapi::Gpu, model: &Model, number: usize) -> Self {
+    fn new(gpu: Arc<Mutex<nvapi::Gpu>>, model: &Model, number: usize) -> Self {
         Self {
             info: DeviceInfo {
                 id: format!("gigabyte-gpu-{number}"),
@@ -132,7 +145,8 @@ impl Device for Card {
             shown = None;
         }
         for packet in packets(&colors, shown.as_ref()) {
-            self.gpu.write(self.address, &packet)?;
+            let gpu = self.gpu.lock().unwrap_or_else(PoisonError::into_inner);
+            gpu.write(self.address, &packet)?;
         }
         if shown.is_none() {
             self.refreshed = Instant::now();

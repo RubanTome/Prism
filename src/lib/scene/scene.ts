@@ -49,6 +49,16 @@ const CAMERAS: Record<ModelId, { distance: number; home: View; lowest: number }>
 export const home = (id: ModelId) => CAMERAS[id].home;
 export const lowest = (id: ModelId) => CAMERAS[id].lowest;
 
+/** The small screens inside the PC: their middle, and half of their size, in millimetres. */
+const SCREENS = {
+  cooler: { at: [-95, -9.1, 290], half: [30.4, 30.4], round: true },
+  gpu: { at: [4, -97.8, 174], half: [21.6, 11.5], round: false },
+};
+export type ScreenId = keyof typeof SCREENS;
+const SCREEN_IDS = Object.keys(SCREENS) as ScreenId[];
+/** Points around each of them. */
+const AROUND = 48;
+
 /** Pixels of glow for one unit of the drawing. */
 const GLOW = 0.32;
 
@@ -164,6 +174,7 @@ uniform vec3 eye;
 uniform sampler2DArray room;
 uniform sampler2DArray lights;
 uniform sampler2D leds;
+uniform sampler2D face;
 uniform float roomScale;
 // Where the object is in the pictures: corner, size and layer, then its lights
 uniform vec4 roomAt;
@@ -256,6 +267,10 @@ vec4 shade() {
 
   if (mode == 5) {
     return vec4(picture(vUv) + shown(seen * (0.03 + 0.5 * edge)) * 0.35, 1.0);
+  }
+
+  if (mode == 6) {
+    return vec4(texture(face, vUv).rgb + shown(seen * (0.03 + 0.5 * edge)) * 0.35, 1.0);
   }
 
   vec3 glow = vec3(0.0);
@@ -358,6 +373,9 @@ export class SceneRenderer {
   #blur!: WebGLProgram;
   #uniforms = new Map<string, WebGLUniformLocation | null>();
   #leds!: WebGLTexture;
+  #model!: WebGLVertexArrayObject;
+  #flat!: WebGLVertexArrayObject;
+  #faces = new Map<ScreenId, WebGLTexture>();
   #targets: { frame: WebGLFramebuffer; texture: WebGLTexture; depth: WebGLRenderbuffer | null }[] = [];
   #glowSize = [0, 0];
   #colors = new Uint8Array(COLUMNS * (ROWS + 1) * 4);
@@ -380,12 +398,13 @@ export class SceneRenderer {
     if (gl.isContextLost()) return;
     this.#uniforms.clear();
     this.#targets = [];
+    this.#faces.clear();
     this.#glowSize = [0, 0];
     this.#draw = this.#program(VERTEX, FRAGMENT);
     this.#blur = this.#program(FLAT, BLUR);
 
     const cut = info.vertices * 20;
-    gl.bindVertexArray(gl.createVertexArray());
+    gl.bindVertexArray((this.#model = gl.createVertexArray()));
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(data, 0, cut), gl.STATIC_DRAW);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
@@ -395,6 +414,9 @@ export class SceneRenderer {
     gl.vertexAttribPointer(2, 2, gl.UNSIGNED_SHORT, true, 20, 12);
     gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 20, 16);
     for (let i = 0; i < 4; i++) gl.enableVertexAttribArray(i);
+
+    this.#flat = this.#screens();
+    gl.bindVertexArray(this.#model);
 
     for (const [i, image] of [room, lights].entries()) {
       gl.activeTexture(gl.TEXTURE0 + i);
@@ -413,6 +435,7 @@ export class SceneRenderer {
     gl.uniform1i(this.#at(this.#draw, "room"), 0);
     gl.uniform1i(this.#at(this.#draw, "lights"), 1);
     gl.uniform1i(this.#at(this.#draw, "leds"), 2);
+    gl.uniform1i(this.#at(this.#draw, "face"), 4);
     gl.useProgram(this.#blur);
     gl.uniform1i(this.#at(this.#blur, "picture"), 3);
     this.#ready = true;
@@ -472,6 +495,50 @@ export class SceneRenderer {
       return { frame, texture, depth };
     });
     this.#glowSize = [width, height];
+  }
+
+  /** The shapes of the small screens: a fan of triangles for each. */
+  #screens() {
+    const gl = this.#gl;
+    const points = SCREEN_IDS.flatMap((id) => {
+      const { at, half, round } = SCREENS[id];
+      return Array.from({ length: AROUND }, (_, i) => {
+        const angle = ((i + 0.5) / AROUND) * Math.PI * 2;
+        // Four corners, some of them many times, or a circle
+        const [x, y] = [Math.cos(angle), Math.sin(angle)].map((v) => (round ? v : Math.sign(v)));
+        // Like the model: 40 for a millimetre, then the way it faces and its picture
+        return [(at[0] + x * half[0]) * 40, at[1] * 40, (at[2] + y * half[1]) * 40, 0, -1, 0, x / 2 + 0.5, 0.5 - y / 2];
+      }).flat();
+    });
+    const array = gl.createVertexArray();
+    gl.bindVertexArray(array);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(points), gl.STATIC_DRAW);
+    for (const [i, size, from] of [[0, 3, 0], [1, 3, 12], [2, 2, 24]]) {
+      gl.vertexAttribPointer(i, size, gl.FLOAT, false, 32, from);
+      gl.enableVertexAttribArray(i);
+    }
+    return array;
+  }
+
+  /** Changes what a small screen shows. Returns false when it stays dark. */
+  show(id: ScreenId, face: HTMLCanvasElement | undefined): boolean {
+    const gl = this.#gl;
+    if (!this.#ready || gl.isContextLost()) return false;
+    let texture = this.#faces.get(id);
+    if (!face) {
+      gl.deleteTexture(texture ?? null);
+      return this.#faces.delete(id);
+    }
+    if (!texture) this.#faces.set(id, (texture = gl.createTexture()));
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, face);
+    this.#smooth(gl.TEXTURE_2D);
+    // It is drawn much smaller than it is.
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    return true;
   }
 
   /** Takes the colours of each row. Returns false when nothing changed. */
@@ -612,6 +679,17 @@ export class SceneRenderer {
       aim(one);
       part(one.id, "body", 0);
       part(one.id, "screen", 5);
+      if (one.id === "pc" && this.#faces.size) {
+        gl.bindVertexArray(this.#flat);
+        gl.activeTexture(gl.TEXTURE4);
+        gl.uniform1i(set("mode"), 6);
+        for (const [id, texture] of this.#faces) {
+          gl.bindTexture(gl.TEXTURE_2D, texture);
+          gl.drawArrays(gl.TRIANGLE_FAN, SCREEN_IDS.indexOf(id) * AROUND, AROUND);
+        }
+        gl.bindVertexArray(this.#model);
+        gl.activeTexture(gl.TEXTURE3);
+      }
       part(one.id, "lights", 2);
       gl.enable(gl.BLEND);
       gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
