@@ -43,38 +43,16 @@ fn pack(bytes: &[u8]) -> [u64; 5] {
 #[cfg(windows)]
 mod windows_bus {
     use super::{pack, Access, Smbus};
-    use crate::DeviceError;
-    use std::{ffi::c_void, mem::transmute, path::PathBuf, ptr::null_mut};
+    use crate::{
+        drivers::pawnio::{library, Module},
+        DeviceError,
+    };
     use windows::{
-        core::{s, w, HRESULT, HSTRING, PCSTR},
-        Win32::{
-            Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0},
-            System::{
-                Com::CoTaskMemFree,
-                LibraryLoader::{
-                    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
-                    LOAD_LIBRARY_SEARCH_SYSTEM32,
-                },
-                Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
-            },
-            UI::Shell::{
-                FOLDERID_ProgramFiles, IsUserAnAdmin, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
-            },
-        },
+        core::{s, w},
+        Win32::UI::Shell::IsUserAnAdmin,
     };
 
-    type Open = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
-    type Load = unsafe extern "system" fn(*mut c_void, *const u8, usize) -> HRESULT;
-    type Execute = unsafe extern "system" fn(
-        *mut c_void,
-        PCSTR,
-        *const u64,
-        usize,
-        *mut u64,
-        usize,
-        *mut usize,
-    ) -> HRESULT;
-    type Close = unsafe extern "system" fn(*mut c_void) -> HRESULT;
+    pub use crate::drivers::pawnio::program_files;
 
     /// Signed module that only accepts AMD chipsets, see its README.
     const MODULE: &[u8] = include_bytes!("../../pawnio/SmbusPIIX4.bin");
@@ -84,25 +62,6 @@ mod windows_bus {
     const READ: u64 = 1;
     const BYTE_DATA: u64 = 2;
     const BLOCK_DATA: u64 = 5;
-    /// Longest wait for another program to release the bus.
-    const TURN_MS: u32 = 500;
-
-    /// The folder of installed programs, which only administrators can change.
-    pub fn program_files() -> Option<PathBuf> {
-        // SAFETY: Windows allocates the text, which is freed once copied.
-        unsafe {
-            let path = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None).ok()?;
-            let copy = path.to_string().ok().map(PathBuf::from);
-            CoTaskMemFree(Some(path.0 as *const c_void));
-            copy
-        }
-    }
-
-    /// The library PawnIO installs. No other folder is searched.
-    fn library() -> Option<PathBuf> {
-        let path = program_files()?.join(r"PawnIO\PawnIOLib.dll");
-        path.is_file().then_some(path)
-    }
 
     /// Looks without touching the bus.
     pub fn access() -> Access {
@@ -117,122 +76,34 @@ mod windows_bus {
         }
     }
 
-    struct PawnIo {
-        handle: *mut c_void,
-        execute: Execute,
-        close: Close,
-        /// Shared by every program that uses the memory bus.
-        turn: HANDLE,
-    }
-
-    // SAFETY: both handles may be used from any thread, one at a time.
-    unsafe impl Send for PawnIo {}
-
-    impl Drop for PawnIo {
-        fn drop(&mut self) {
-            // SAFETY: both handles are open, and are not used afterwards.
-            unsafe {
-                let _ = (self.close)(self.handle);
-                let _ = CloseHandle(self.turn);
-            }
-        }
-    }
+    struct MemoryBus(Module);
 
     pub fn open() -> Result<Box<dyn Smbus>, DeviceError> {
-        let path = library().ok_or_else(|| DeviceError::Io("PawnIO is not installed".into()))?;
-        // SAFETY: the signatures match PawnIOLib.h, and the library is only
-        // looked for in its own folder and in the system one.
-        unsafe {
-            let library = LoadLibraryExW(
-                &HSTRING::from(path.as_os_str()),
-                None,
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-            .map_err(|e| failed("load the library", e.code()))?;
-            let find = |name: PCSTR| {
-                GetProcAddress(library, name)
-                    .ok_or_else(|| DeviceError::Io("PawnIO is too old".into()))
-            };
-            let open: Open = transmute(find(s!("pawnio_open"))?);
-            let load: Load = transmute(find(s!("pawnio_load"))?);
-            let execute: Execute = transmute(find(s!("pawnio_execute"))?);
-            let close: Close = transmute(find(s!("pawnio_close"))?);
-
-            let turn = CreateMutexW(None, false, w!(r"Global\Access_SMBUS.HTP.Method"))
-                .map_err(|e| failed("share the bus", e.code()))?;
-            let mut handle = null_mut();
-            let opened = open(&mut handle);
-            if opened.is_err() {
-                let _ = CloseHandle(turn);
-                return Err(failed("open", opened));
-            }
-            let bus = PawnIo {
-                handle,
-                execute,
-                close,
-                turn,
-            };
-            let loaded = load(handle, MODULE.as_ptr(), MODULE.len());
-            if loaded.is_err() {
-                return Err(failed("use this chipset", loaded));
-            }
-            Ok(Box::new(bus))
-        }
+        let module = Module::open(MODULE, w!(r"Global\Access_SMBUS.HTP.Method"))?;
+        Ok(Box::new(MemoryBus(module)))
     }
 
-    fn failed(action: &str, code: HRESULT) -> DeviceError {
-        DeviceError::Io(format!("PawnIO could not {action} ({:08X})", code.0))
-    }
-
-    impl PawnIo {
-        fn call(&self, name: PCSTR, input: &[u64], output: &mut [u64]) -> Result<(), DeviceError> {
-            let mut written = 0;
-            // SAFETY: both slices are passed with their lengths.
-            let result = unsafe {
-                (self.execute)(
-                    self.handle,
-                    name,
-                    input.as_ptr(),
-                    input.len(),
-                    output.as_mut_ptr(),
-                    output.len(),
-                    &mut written,
-                )
-            };
-            if result.is_ok() {
-                Ok(())
-            } else {
-                Err(failed("transfer", result))
-            }
-        }
-
+    impl MemoryBus {
         fn select(&self, port: u64) -> Result<u64, DeviceError> {
             let mut old = [0];
-            self.call(s!("ioctl_piix4_port_sel"), &[port], &mut old)?;
+            self.0.call(s!("ioctl_piix4_port_sel"), &[port], &mut old)?;
             Ok(old[0])
         }
 
         /// One transfer on the memory port, while no other program uses the bus.
         fn transfer(&self, input: &[u64], output: &mut [u64]) -> Result<(), DeviceError> {
-            // SAFETY: the handle stays open as long as `self`.
-            let turn = unsafe { WaitForSingleObject(self.turn, TURN_MS) };
-            if turn != WAIT_OBJECT_0 && turn != WAIT_ABANDONED {
-                return Err(DeviceError::Io("the memory bus is busy".into()));
-            }
-            let result = self.select(MEMORY_PORT).and_then(|old| {
-                let result = self.call(s!("ioctl_smbus_xfer"), input, output);
+            self.0.alone(|| {
+                let old = self.select(MEMORY_PORT)?;
+                let result = self.0.call(s!("ioctl_smbus_xfer"), input, output);
                 if old != MEMORY_PORT {
                     self.select(old)?;
                 }
                 result
-            });
-            // SAFETY: this thread owns the mutex since the wait above.
-            let _ = unsafe { ReleaseMutex(self.turn) };
-            result
+            })
         }
     }
 
-    impl Smbus for PawnIo {
+    impl Smbus for MemoryBus {
         fn read_byte(&self, address: u8, register: u8) -> Result<u8, DeviceError> {
             let mut output = [0; 5];
             let input = [address.into(), READ, register.into(), BYTE_DATA];

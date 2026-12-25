@@ -9,6 +9,7 @@ pub mod aorus_cooler;
 mod aorus_cooler_lcd;
 pub mod aura;
 pub mod corsair_ram;
+mod cpu;
 pub mod ducky;
 pub mod hid;
 pub mod smbus;
@@ -22,6 +23,8 @@ mod gigabyte_lcd;
 mod nvapi;
 #[cfg(windows)]
 mod nvml;
+#[cfg(windows)]
+mod pawnio;
 
 use crate::{Device, Provider, Screen};
 

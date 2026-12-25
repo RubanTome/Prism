@@ -22,7 +22,7 @@ One Windows app for every RGB light in a gaming PC: same colors everywhere, low 
 | Logitech mice | Planned |
 | Built-in updates, signed and installed when you agree | Working |
 | [Home Assistant](#home-assistant) through MQTT | Works with a test broker, to be confirmed on a full installation |
-| Screens of the two AORUS devices above: readings, pictures, text, animations on the card | Written from captures and other projects, to be confirmed on the devices |
+| Screens of the two AORUS devices above: the looks of the maker, pictures, text | Written from captures and other projects, to be confirmed on the devices. The processor temperature needs a Ryzen, PawnIO and administrator rights |
 
 ## Home Assistant
 

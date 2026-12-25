@@ -39,6 +39,10 @@ const MARK: u8 = 0xF2;
 const CYCLE: u8 = 0xF3;
 const CANCEL: u8 = 0x66;
 
+/// Where pictures and animations go, then the memory chip. Nothing else is written.
+const PICTURE_PLACE: [u8; 5] = [0x01, 0xF2, 0x58, 0x00, 1];
+const ANIMATION_PLACE: [u8; 5] = [0, 0, 0, 0, 2];
+
 const ON: u8 = 1;
 const OFF: u8 = 2;
 const BEGIN: u8 = 1;
@@ -77,8 +81,10 @@ const ATTEMPTS: usize = 5;
 /// After an animation, the screen clears the other half of its memory by itself.
 /// Reading the animation meanwhile can make it restart, so it waits on a look.
 const CLEANING: Duration = Duration::from_secs(90);
-/// Longest animation that is not unreasonably slow to send.
-const MAX_FRAMES: usize = 60;
+/// Animations stay off until still pictures are confirmed on a real card: they
+/// use the memory where a known firmware bug can leave the screen restarting.
+/// 60 is the most that is not unreasonably slow to send.
+const MAX_FRAMES: usize = 1;
 
 /// The bus of the card, replaceable in tests.
 trait Bus: Send {
@@ -90,11 +96,13 @@ struct CardBus(Arc<Mutex<nvapi::Gpu>>);
 
 impl Bus for CardBus {
     fn write(&self, page: &Page) -> Result<(), DeviceError> {
+        allowed(page)?;
         let gpu = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         gpu.write_slowly(ADDRESS, page)
     }
 
     fn ask(&self, page: &Page) -> Result<[u8; 4], DeviceError> {
+        allowed(page)?;
         // Nothing may come between the question and its answer.
         let gpu = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         gpu.write_slowly(ADDRESS, page)?;
@@ -102,6 +110,32 @@ impl Bus for CardBus {
         gpu.read_slowly(ADDRESS, &mut reply)?;
         Ok(reply)
     }
+}
+
+/// The last barrier before the hardware: whatever bug the rest of Prism has,
+/// the commands that change the firmware or its startup never get through.
+fn allowed(page: &Page) -> Result<(), DeviceError> {
+    const KNOWN: [u8; 11] = [
+        FIRMWARE,
+        UPLOAD_STATE,
+        READINGS,
+        VALUES,
+        MODE,
+        POWER,
+        OVERLAY,
+        HEADER,
+        MARK,
+        CYCLE,
+        CANCEL,
+    ];
+    // Pixels never look like a command, see `pages`.
+    let is_command = page[1..5] == MAGIC;
+    let place_is_known =
+        page[0] != HEADER || page[5..10] == PICTURE_PLACE || page[5..10] == ANIMATION_PLACE;
+    if is_command && !(KNOWN.contains(&page[0]) && place_is_known) {
+        return Err(DeviceError::Io(format!("refused command {:02X}", page[0])));
+    }
+    Ok(())
 }
 
 fn page(bytes: &[u8]) -> Page {
@@ -332,8 +366,8 @@ impl Screen for Lcd {
         result
     }
 
-    fn wants_readings(&self) -> bool {
-        true
+    fn feed_every(&self, state: &ScreenState) -> Option<Duration> {
+        state.is_live().then_some(Duration::from_secs(1))
     }
 
     fn feed(&mut self) -> Result<Readings, DeviceError> {
@@ -381,11 +415,11 @@ fn values(readings: &Readings) -> Vec<u8> {
 fn header(picture: &Picture, pages: usize) -> Page {
     let animated = picture.frames.len() > 1;
     let mut arguments = Vec::with_capacity(14);
-    // Place, memory chip, then 1 to clear small blocks or 2 for large ones
-    let (place, chip, clear): (u32, u8, u8) = if animated {
-        (0, 2, 2)
+    // Then 1 to clear small blocks or 2 for large ones
+    let (place, clear) = if animated {
+        (ANIMATION_PLACE, 2)
     } else {
-        (0x01F2_5800, 1, 1)
+        (PICTURE_PLACE, 1)
     };
     // The first frame of an animation is stored twice.
     let (frames, delay) = if animated {
@@ -396,8 +430,7 @@ fn header(picture: &Picture, pages: usize) -> Page {
     } else {
         (1, 100)
     };
-    arguments.extend(place.to_be_bytes());
-    arguments.push(chip);
+    arguments.extend(place);
     arguments.extend((pages as u32).to_be_bytes());
     arguments.extend(frames.to_be_bytes());
     arguments.extend([delay as u8, clear, 0]);
@@ -699,6 +732,29 @@ mod tests {
         let packed = pack(&frame);
         assert!(packed.len() < FRAME);
         assert!(unpack(&packed) == frame);
+    }
+
+    #[test]
+    fn only_known_commands_and_places_reach_the_screen() {
+        for code in 0..=255 {
+            let known = [0x66, 0xD6, 0xD7, 0xE1, 0xE3, 0xE5, 0xE7, 0xEA, 0xF2, 0xF3];
+            assert_eq!(
+                allowed(&command(code, &[])).is_ok(),
+                known.contains(&code),
+                "{code:02X}"
+            );
+        }
+        let bus = FakeBus::default();
+        for count in [1, 2] {
+            let frames = vec![vec![0xCB; FRAME]; count];
+            lcd(&bus)
+                .upload(&Picture { delay: 50, frames }, &PACE)
+                .unwrap();
+        }
+        assert!(bus.take().iter().all(|page| allowed(page).is_ok()));
+        let mut elsewhere = command(HEADER, &PICTURE_PLACE);
+        elsewhere[5] = 0;
+        assert!(allowed(&elsewhere).is_err());
     }
 
     #[test]

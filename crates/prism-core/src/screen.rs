@@ -15,8 +15,8 @@ use std::{
     time::Duration,
 };
 
-/// How often a screen that shows live readings gets new ones.
-const FEED: Duration = Duration::from_secs(1);
+/// Pause after several failed readings, which may come back.
+const FEED_RETRY: Duration = Duration::from_secs(30);
 /// Longest sleep during an upload before looking whether it must stop.
 const NAP: Duration = Duration::from_millis(100);
 const SHOW_ATTEMPTS: usize = 3;
@@ -38,6 +38,7 @@ pub enum Reading {
     MemoryClock,
     MemoryUsage,
     Power,
+    Threads,
     Name,
 }
 
@@ -152,7 +153,7 @@ impl ScreenState {
     }
 
     /// Whether the screen needs new readings all the time.
-    fn is_live(&self) -> bool {
+    pub fn is_live(&self) -> bool {
         self.on
             && match self.content {
                 Content::Readings => true,
@@ -253,9 +254,9 @@ pub trait Screen: Send {
     /// This wears its memory, so it only happens when the user asks.
     fn upload(&mut self, picture: &Picture, pace: &Pace) -> Result<(), DeviceError>;
 
-    /// Whether the screen shows values that this program must send.
-    fn wants_readings(&self) -> bool {
-        false
+    /// How often this program must send values, when it must.
+    fn feed_every(&self, _: &ScreenState) -> Option<Duration> {
+        None
     }
 
     /// Sends live values, and returns them for the window.
@@ -520,13 +521,15 @@ impl Worker {
         let mut failures = 0;
         loop {
             let mut desk = self.desk();
-            let live = desk.status.configured
-                && desk.status.state.is_live()
-                && screen.wants_readings()
-                && failures < SHOW_ATTEMPTS;
+            let feed = (screen.feed_every(&desk.status.state))
+                .filter(|_| desk.status.configured)
+                .map(|every| match failures < SHOW_ATTEMPTS {
+                    true => every,
+                    false => FEED_RETRY,
+                });
             let idle = |d: &mut Desk| !(d.stop || d.show || d.upload);
-            desk = if live {
-                (self.called.wait_timeout_while(desk, FEED, idle))
+            desk = if let Some(pause) = feed {
+                (self.called.wait_timeout_while(desk, pause, idle))
                     .unwrap_or_else(PoisonError::into_inner)
                     .0
             } else {
@@ -544,9 +547,12 @@ impl Worker {
             if show {
                 failures = 0;
                 self.show(screen.as_mut());
-            } else if live {
+            } else if feed.is_some() {
                 match screen.feed() {
                     Ok(readings) => {
+                        if failures >= SHOW_ATTEMPTS {
+                            self.tell(|status| status.error = None);
+                        }
                         failures = 0;
                         if self.desk().status.readings != readings {
                             self.tell(|status| status.readings = readings);

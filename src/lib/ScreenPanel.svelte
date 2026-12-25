@@ -21,7 +21,13 @@
   const changing = $derived(shown.content === "cycle" || (shown.content === "readings" && shownReadings(status).length > 1));
 
   const changed = <T,>(list: T[], one: T, wanted: boolean) => (wanted ? [...list.filter((v) => v !== one), one] : list.filter((v) => v !== one));
-  const toggleReading = (reading: Reading, wanted: boolean) => screens.edit(info.id, { readings: changed(shown.readings, reading, wanted) });
+  function toggleReading(reading: Reading, wanted: boolean) {
+    let readings = changed(shown.readings, reading, wanted);
+    // The first looks of the cooler have one place for both.
+    const other = ({ temperature: "clock", clock: "temperature" } as Partial<Record<Reading, Reading>>)[reading];
+    if (wanted && other && info.round && shown.look < 3) readings = changed(readings, other, false);
+    screens.edit(info.id, { readings });
+  }
   function toggleCycle(content: ScreenContent, wanted: boolean) {
     // Always in the same order, and never empty
     const next = info.contents.filter((c) => c !== "cycle" && (c === content ? wanted : shown.cycle.includes(c)));
@@ -263,6 +269,7 @@
       {/each}
     </div>
     {#if !shownReadings(status).length}<p class="hint">{t.noReading}</p>{/if}
+    {#if info.round}<p class="hint">{known.includes("temperature") ? t.coolerFans : t.noTemperature}</p>{/if}
     {#if info.tinted}<ColorField value={shown.color} onchange={(next) => screens.edit(info.id, { color: next })} />{/if}
   {/if}
 

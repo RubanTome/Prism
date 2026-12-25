@@ -55,7 +55,7 @@ const screen = (info: ScreenInfo): ScreenStatus => ({
 });
 let screens = [
   screen({ id: "demo-gpu", width: 320, height: 170, round: false, looks: [gpuReadings, gpuReadings, gpuReadings], tinted: false, contents: ["readings", "picture", "mascot", "cycle"], can_turn_off: true, max_frames: 60, turns: [0, 2], times: { picture: 35, animation: 130, frame: 20 } }),
-  screen({ id: "demo-cooler", width: 320, height: 320, round: true, looks: [["name"], ["name"], ["name"], ["fan", "pump", "name"]], tinted: true, contents: ["readings", "picture"], can_turn_off: false, max_frames: 1, turns: [0, 1, 2, 3], times: { picture: 52, animation: 52, frame: 0 } }),
+  screen({ id: "demo-cooler", width: 320, height: 320, round: true, looks: [["temperature", "clock", "name"], ["temperature", "clock", "name"], ["temperature", "clock", "name"], ["temperature", "clock", "fan", "pump", "threads", "name"]], tinted: true, contents: ["readings", "picture"], can_turn_off: false, max_frames: 1, turns: [0, 1, 2, 3], times: { picture: 52, animation: 52, frame: 0 } }),
 ];
 const pictures: Record<string, Uint8Array<ArrayBuffer>> = {};
 let showScreen = (_: ScreenStatus) => {};
@@ -138,7 +138,7 @@ export const mock: Backend = {
     showHome = handler;
   },
   screens: async () => screens,
-  setScreen: async (id, state) => setScreen(id, { state, configured: true, readings: { temperature: 52, clock: 1905, usage: 64, fan: 1480, memoryClock: 9501, memoryUsage: 38, power: 214 } }),
+  setScreen: async (id, state) => setScreen(id, { state, configured: true, readings: { temperature: 52, clock: 1905, usage: 64, fan: 1480, memoryClock: 9501, memoryUsage: 38, power: 214, threads: 16, pump: 2420 } }),
   setScreenPicture: async (id, delay, turn, pixels) => {
     const { info, state, picture } = getScreen(id);
     pictures[id] = pixels.slice();

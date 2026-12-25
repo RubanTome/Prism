@@ -45,8 +45,8 @@ impl Screen for DemoScreen {
         Ok(())
     }
 
-    fn wants_readings(&self) -> bool {
-        true
+    fn feed_every(&self, state: &ScreenState) -> Option<Duration> {
+        state.is_live().then_some(Duration::from_secs(1))
     }
 
     fn feed(&mut self) -> Result<Readings, DeviceError> {
@@ -61,6 +61,7 @@ impl Screen for DemoScreen {
             (Reading::MemoryClock, 9500),
             (Reading::MemoryUsage, some(30, 1)),
             (Reading::Power, some(180, 5)),
+            (Reading::Threads, 16),
         ]))
     }
 }
@@ -104,7 +105,12 @@ fn screens() -> Vec<Box<dyn Screen>> {
         width: 320,
         height: 320,
         round: true,
-        looks: vec![vec![Name], vec![Name], vec![Name], vec![Fan, Pump, Name]],
+        looks: vec![
+            vec![Temperature, Clock, Name],
+            vec![Temperature, Clock, Name],
+            vec![Temperature, Clock, Name],
+            vec![Temperature, Clock, Fan, Pump, Threads, Name],
+        ],
         tinted: true,
         contents: every[..2].into(),
         can_turn_off: false,

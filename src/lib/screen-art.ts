@@ -120,6 +120,7 @@ const units: Record<Reading, string> = {
   memoryClock: "MHz",
   memoryUsage: "%",
   power: "W",
+  threads: "",
   name: "",
 };
 export const readingName = (reading: Reading) => t[reading === "power" ? "wattage" : reading];
@@ -145,7 +146,7 @@ export function drawReading(pen: Pen, { info, state, readings }: ScreenStatus, r
   pen.strokeStyle = accent;
   pen.fillStyle = accent;
   const value = reading && readings[reading];
-  const part = value === undefined ? 0.7 : Math.min(1, value / ({ clock: 2500, fan: 3500, pump: 3500, memoryClock: 12000, power: 350 }[reading as string] ?? 100));
+  const part = value === undefined ? 0.7 : Math.min(1, value / ({ clock: 2500, fan: 3500, pump: 3500, memoryClock: 12000, power: 350, threads: 32 }[reading as string] ?? 100));
   if (round) {
     pen.lineWidth = 6 + (state.look % 4) * 5;
     pen.beginPath();

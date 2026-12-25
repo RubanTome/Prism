@@ -5,15 +5,22 @@
 //! memory of the cooler. The way to replace the drawings of the maker, which
 //! restarts the cooler as a disk, is never used.
 
-use super::aorus_cooler::{Link, APPLY};
+use super::{
+    aorus_cooler::{Link, APPLY},
+    cpu::{Processor, Sensor},
+};
 use crate::{
-    screen::{Content, Pace, Picture, Reading, Screen, ScreenInfo, ScreenState, UploadTimes},
+    screen::{
+        Content, Pace, Picture, Reading, Readings, Screen, ScreenInfo, ScreenState, UploadTimes,
+    },
     DeviceError, Rgb,
 };
 use std::time::{Duration, Instant};
 
 const SIZE: u16 = 320;
 
+const PROCESSOR: u8 = 0xE0;
+const NAME: u8 = 0xE1;
 const READINGS: u8 = 0xE2;
 const MODE: u8 = 0xE4;
 const UPLOAD: u8 = 0xE7;
@@ -29,7 +36,8 @@ const PICTURE_MODE: u8 = 5;
 const SECOND: Rgb = Rgb::new(255, 0, 255);
 
 /// Where the picture of the user is. Nothing else is ever written.
-const PLACE: u32 = 0x00FC_E000;
+pub(super) const PLACE: u32 = 0x00FC_E000;
+pub(super) const PLACE_END: u32 = 0x0100_0000;
 const SECTOR_SIZE: usize = 4096;
 const PACKET: usize = 64;
 
@@ -40,29 +48,42 @@ const PACKET_PAUSE: Duration = Duration::from_millis(12);
 const PAUSE: Duration = Duration::from_millis(12);
 const ATTEMPTS: usize = 3;
 
-/// Order of the readings in the command. The temperature, the clock and the
-/// threads of the processor are left out: the cooler does not measure them.
+/// How often the cooler gets the temperature of the processor. Its fans follow
+/// it too, as with the software of the maker.
+const FEED: Duration = Duration::from_secs(2);
+
+/// Order of the readings in the command.
 const ORDER: [Option<Reading>; 6] = [
     Some(Reading::Fan),
-    None,
+    Some(Reading::Clock),
     Some(Reading::Pump),
     Some(Reading::Name),
-    None,
-    None,
+    Some(Reading::Temperature),
+    Some(Reading::Threads),
 ];
+/// What the cooler cannot measure by itself.
+const FROM_PROCESSOR: [Reading; 3] = [Reading::Temperature, Reading::Clock, Reading::Threads];
 
 pub(super) struct Lcd {
     info: ScreenInfo,
     link: Link,
+    /// Missing without PawnIO, or without administrator rights.
+    sensor: Option<(Processor, Box<dyn Sensor>)>,
+    named: bool,
     /// Whether real time must pass. Never false outside of tests.
     real: bool,
 }
 
 impl Lcd {
-    pub fn new(link: Link, id: &str) -> Self {
+    pub fn new(link: Link, id: &str, sensor: Option<(Processor, Box<dyn Sensor>)>) -> Self {
         // Only the last look has room for the fans and the pump.
-        let mut looks = vec![vec![Reading::Name]; 3];
+        let mut looks = vec![vec![Reading::Temperature, Reading::Clock, Reading::Name]; 3];
         looks.push(ORDER.into_iter().flatten().collect());
+        if sensor.is_none() {
+            for look in &mut looks {
+                look.retain(|reading| !FROM_PROCESSOR.contains(reading));
+            }
+        }
         Self {
             info: ScreenInfo {
                 id: id.into(),
@@ -82,6 +103,8 @@ impl Lcd {
                 },
             },
             link,
+            sensor,
+            named: false,
             real: true,
         }
     }
@@ -90,6 +113,45 @@ impl Lcd {
         if self.real {
             std::thread::sleep(time);
         }
+    }
+
+    /// Sends the temperature of the processor. A failed reading sends nothing:
+    /// a made-up value would mislead the fans.
+    fn report(&self) -> Result<Readings, DeviceError> {
+        let Some((processor, sensor)) = &self.sensor else {
+            return Ok(Readings::new());
+        };
+        let now = sensor.read()?;
+        self.link.open().send(&[
+            PROCESSOR,
+            1,
+            now.temperature,
+            processor.threads,
+            now.clock / 10,
+            now.clock % 10,
+            processor.cores,
+            0,
+        ])?;
+        Ok(Readings::from([
+            (Reading::Temperature, now.temperature.into()),
+            (Reading::Clock, u32::from(now.clock) * 100),
+            (Reading::Threads, processor.threads.into()),
+        ]))
+    }
+
+    /// Tells the cooler which processor to name, once.
+    fn name(&mut self) -> Result<(), DeviceError> {
+        let Some((processor, _)) = self.sensor.as_ref().filter(|_| !self.named) else {
+            return Ok(());
+        };
+        for (line, text) in (1..).zip(name_lines(processor)) {
+            let mut command = [NAME, line, 0, 0, 0, 0, 0, 0];
+            command[2..].copy_from_slice(&text);
+            self.link.open().send(&command)?;
+            self.rest(PAUSE * 2);
+        }
+        self.named = true;
+        Ok(())
     }
 
     /// Clears one sector, then fills it.
@@ -108,6 +170,22 @@ impl Lcd {
     }
 }
 
+/// Three lines of six letters, such as RYZEN, 2700X and 8-CORE.
+fn name_lines(processor: &Processor) -> [[u8; 6]; 3] {
+    let model = (processor.name.split_whitespace())
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()) && word.len() > 3)
+        .unwrap_or_default();
+    let dash = if processor.cores < 10 { "-" } else { "" };
+    let cores = format!("{}{dash}CORE", processor.cores);
+    ["RYZEN", model, &cores].map(|text| {
+        let mut line = [b' '; 6];
+        for (place, letter) in line.iter_mut().zip(text.bytes()) {
+            *place = letter.to_ascii_uppercase();
+        }
+        line
+    })
+}
+
 fn packed(c: Rgb) -> [u8; 2] {
     let word = u16::from(c.r >> 3) << 11 | u16::from(c.g >> 2) << 5 | u16::from(c.b >> 3);
     word.to_be_bytes()
@@ -119,6 +197,10 @@ impl Screen for Lcd {
     }
 
     fn show(&mut self, state: &ScreenState, _: bool) -> Result<(), DeviceError> {
+        self.name()?;
+        // Before the look, so that it starts with a real value. A sensor that
+        // fails is told by `feed`, and does not keep the look away.
+        let _ = self.report();
         let looks = state.content != Content::Picture;
         let mode = if looks {
             state.look as u8 + 1
@@ -133,7 +215,11 @@ impl Screen for Lcd {
         self.rest(PAUSE);
         if looks {
             let mut command = [READINGS, 0, 0, 0, 0, 0, 0, state.seconds.clamp(1, 3)];
-            let shown: Vec<Reading> = state.shown_readings(&self.info).collect();
+            let mut shown: Vec<Reading> = state.shown_readings(&self.info).collect();
+            // The first looks have one place for both.
+            if state.look < 3 && shown.contains(&Reading::Temperature) {
+                shown.retain(|r| *r != Reading::Clock);
+            }
             for (flag, reading) in command[1..].iter_mut().zip(ORDER) {
                 *flag = u8::from(reading.is_some_and(|r| shown.contains(&r)));
             }
@@ -143,6 +229,14 @@ impl Screen for Lcd {
             self.rest(PAUSE);
         }
         Ok(())
+    }
+
+    fn feed_every(&self, _: &ScreenState) -> Option<Duration> {
+        self.sensor.is_some().then_some(FEED)
+    }
+
+    fn feed(&mut self) -> Result<Readings, DeviceError> {
+        self.report()
     }
 
     fn upload(&mut self, picture: &Picture, pace: &Pace) -> Result<(), DeviceError> {
@@ -163,6 +257,8 @@ impl Screen for Lcd {
                     }
                 }
                 result?;
+                // The fans still follow the processor meanwhile.
+                let _ = self.report();
                 (pace.progress)((i + 1) as f32 / count as f32);
             }
             Ok(())
@@ -177,11 +273,69 @@ impl Screen for Lcd {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drivers::hid::fake::FakeHid;
+    use crate::drivers::{cpu::State, hid::fake::FakeHid};
+
+    struct FakeSensor(Option<u8>);
+    impl Sensor for FakeSensor {
+        fn read(&self) -> Result<State, DeviceError> {
+            let temperature = (self.0).ok_or_else(|| DeviceError::Io("broken".into()))?;
+            Ok(State {
+                temperature,
+                clock: 22,
+            })
+        }
+    }
+
+    fn with_sensor(temperature: Option<u8>) -> (Lcd, FakeHid) {
+        let (mut lcd, hid) = lcd();
+        let processor = Processor {
+            name: "AMD Ryzen 7 2700X Eight-Core Processor".into(),
+            family: 0x17,
+            cores: 8,
+            threads: 16,
+        };
+        let sensor = Some((
+            processor,
+            Box::new(FakeSensor(temperature)) as Box<dyn Sensor>,
+        ));
+        lcd = Lcd::new(lcd.link, "cooler", sensor);
+        lcd.real = false;
+        (lcd, hid)
+    }
+
+    #[test]
+    fn the_logo_shows_the_temperature_and_the_name_of_the_processor() {
+        let (mut lcd, hid) = with_sensor(Some(43));
+        lcd.show(&ScreenState::default(), false).unwrap();
+        // The same bytes as in the capture, for the same processor.
+        assert_eq!(
+            hid.take(),
+            [
+                [0, 0xE1, 1, 0x52, 0x59, 0x5A, 0x45, 0x4E, 0x20],
+                [0, 0xE1, 2, 0x32, 0x37, 0x30, 0x30, 0x58, 0x20],
+                [0, 0xE1, 3, 0x38, 0x2D, 0x43, 0x4F, 0x52, 0x45],
+                [0, 0xE0, 1, 0x2B, 0x10, 2, 2, 8, 0],
+                [0, 0xE4, 1, 0, 0, 0x07, 0xFF, 0xF8, 0x1F],
+                [0, 0xB6, 0, 0, 0, 0, 0, 0, 0],
+                [0, 0xE2, 0, 0, 0, 1, 1, 0, 3],
+                [0, 0xB6, 0, 0, 0, 0, 0, 0, 0],
+            ]
+        );
+        assert_eq!(lcd.feed().unwrap()[&Reading::Temperature], 43);
+        assert_eq!(hid.take(), [[0, 0xE0, 1, 0x2B, 0x10, 2, 2, 8, 0]]);
+    }
+
+    #[test]
+    fn a_broken_sensor_never_misleads_the_fans() {
+        let (mut lcd, hid) = with_sensor(None);
+        assert!(lcd.feed().is_err());
+        lcd.show(&ScreenState::default(), false).unwrap();
+        assert!(hid.take().iter().all(|report| report[1] != 0xE0));
+    }
 
     fn lcd() -> (Lcd, FakeHid) {
         let hid = FakeHid::new(|_| None);
-        let mut lcd = Lcd::new(Link::new(Box::new(hid.clone())), "cooler");
+        let mut lcd = Lcd::new(Link::new(Box::new(hid.clone())), "cooler", None);
         lcd.real = false;
         (lcd, hid)
     }

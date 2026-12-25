@@ -64,7 +64,7 @@ export interface Snapshot {
 }
 
 /** Mirrors crates/prism-core/src/screen.rs. */
-export type Reading = "temperature" | "clock" | "usage" | "fan" | "pump" | "memoryClock" | "memoryUsage" | "power" | "name";
+export type Reading = "temperature" | "clock" | "usage" | "fan" | "pump" | "memoryClock" | "memoryUsage" | "power" | "threads" | "name";
 export type ScreenContent = "readings" | "picture" | "mascot" | "cycle";
 
 export interface ScreenInfo {

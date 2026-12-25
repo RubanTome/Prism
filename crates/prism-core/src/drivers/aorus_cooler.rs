@@ -7,7 +7,8 @@
 //! Its screen is in `aorus_cooler_lcd`.
 
 use super::{
-    aorus_cooler_lcd::Lcd,
+    aorus_cooler_lcd::{Lcd, PLACE, PLACE_END},
+    cpu,
     hid::{self, Hid, Target},
     Detection,
 };
@@ -49,7 +50,10 @@ impl Provider for AorusCooler {
                     found.notes.push(format!("{product:04X} ready"));
                     let link = Link::new(hid);
                     let cooler = Cooler::new(link.clone());
-                    let screen = Lcd::new(link, &cooler.info.id);
+                    let sensor = cpu::open()
+                        .map_err(|e| found.notes.push(format!("processor temperature: {e}")))
+                        .ok();
+                    let screen = Lcd::new(link, &cooler.info.id, sensor);
                     found.screens.push(Box::new(screen));
                     found.devices.push(Box::new(cooler));
                 }
@@ -57,6 +61,28 @@ impl Provider for AorusCooler {
             }
         }
         Ok(found)
+    }
+}
+
+/// The last barrier before the hardware: whatever bug the rest of Prism has,
+/// the commands of the pump, the fans and the firmware never get through.
+fn allowed(bytes: &[u8]) -> Result<(), DeviceError> {
+    let known = match *bytes {
+        // The end of a sector, or the start of one where the picture goes
+        [0xD5, 1] => true,
+        [0xD5, a, b, c, d] => {
+            let place = u32::from_be_bytes([a, b, c, d]);
+            (PLACE..PLACE_END).contains(&place) && place.is_multiple_of(4096)
+        }
+        // A real temperature: the fans follow it.
+        [0xE0, 1, temperature, ..] => (1..=115).contains(&temperature),
+        [code, ..] => [APPLY, MODE, COLOR, 0xE1, 0xE2, 0xE4, 0xE7].contains(&code),
+        [] => false,
+    };
+    if known {
+        Ok(())
+    } else {
+        Err(DeviceError::Io(format!("refused command {bytes:02X?}")))
     }
 }
 
@@ -80,6 +106,7 @@ pub(super) struct Session<'a>(MutexGuard<'a, Box<dyn Hid>>);
 impl Session<'_> {
     /// Sends a command of up to eight bytes.
     pub fn send(&self, bytes: &[u8]) -> Result<(), DeviceError> {
+        allowed(bytes)?;
         // Report id 0, then eight bytes.
         let mut report = [0; 9];
         report[1..=bytes.len()].copy_from_slice(bytes);
@@ -165,6 +192,28 @@ impl Device for Cooler {
 mod tests {
     use super::*;
     use crate::drivers::hid::fake::FakeHid;
+
+    #[test]
+    fn dangerous_commands_are_refused() {
+        // Pump, fans, angle, restart as a disk, and every unknown one
+        for code in 0..=255 {
+            let known = [0xB6, 0xC9, 0xCD, 0xE1, 0xE2, 0xE4, 0xE7];
+            assert_eq!(
+                allowed(&[code]).is_ok(),
+                known.contains(&code),
+                "{code:02X}"
+            );
+        }
+        let place = |p: u32| {
+            let [a, b, c, d] = p.to_be_bytes();
+            allowed(&[0xD5, a, b, c, d]).is_ok()
+        };
+        assert!(place(0xFC_E000) && place(0xFF_F000));
+        assert!(!place(0) && !place(0xFC_D000) && !place(0xFC_E001) && !place(0x100_0000));
+        assert!(allowed(&[0xE0, 1, 45, 16, 3, 6, 8, 0]).is_ok());
+        assert!(allowed(&[0xE0, 1, 0, 16, 3, 6, 8, 0]).is_err());
+        assert!(allowed(&[0xE0, 1, 200, 16, 3, 6, 8, 0]).is_err());
+    }
 
     #[test]
     fn both_zones_are_prepared_once_then_only_the_color_is_sent() {
