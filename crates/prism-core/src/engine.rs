@@ -5,7 +5,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -40,6 +40,8 @@ pub struct LightingState {
     pub shared: Lighting,
     /// Device id to its own lighting.
     pub overrides: BTreeMap<String, Lighting>,
+    /// Ids of the devices that stay dark while the others shine.
+    pub off: BTreeSet<String>,
     /// Device id to the number of LEDs plugged in, where only the user knows.
     pub led_counts: BTreeMap<String, usize>,
     /// Device id to its channel order, for the devices that need another one.
@@ -56,6 +58,7 @@ impl Default for LightingState {
             power: true,
             shared: Lighting::default(),
             overrides: BTreeMap::new(),
+            off: BTreeSet::new(),
             led_counts: BTreeMap::new(),
             color_orders: BTreeMap::new(),
             delays: BTreeMap::new(),
@@ -82,9 +85,36 @@ impl LightingState {
         self
     }
 
+    pub fn is_on(&self, id: &str) -> bool {
+        self.power && !self.off.contains(id)
+    }
+
+    /// Turns one device on or off. `all` lists every device, this one included.
+    pub fn set_device_power<'a>(
+        &mut self,
+        id: &str,
+        on: bool,
+        all: impl Iterator<Item = &'a str> + Clone,
+    ) {
+        if !on {
+            self.off.insert(id.into());
+            // Otherwise turning everything on again would light nothing.
+            if all.clone().all(|other| self.off.contains(other)) {
+                self.power = false;
+                self.off.clear();
+            }
+        } else if self.power {
+            self.off.remove(id);
+        } else {
+            // The others were dark, and only this one was asked for.
+            self.power = true;
+            self.off = all.filter(|other| *other != id).map(Into::into).collect();
+        }
+    }
+
     fn lighting_for(&self, id: &str) -> Lighting {
         let mut lighting = self.overrides.get(id).unwrap_or(&self.shared).clone();
-        if !self.power {
+        if !self.is_on(id) {
             lighting.brightness = 0.0;
         }
         lighting
@@ -744,6 +774,23 @@ mod tests {
         wait_for(&engine, |f| {
             f.get("a").map(Vec::len) == Some(3) && f.get("b").map(Vec::len) == Some(4)
         });
+    }
+
+    #[test]
+    fn one_device_can_be_turned_off_alone() {
+        let all = ["a", "b"];
+        let mut state = LightingState::default();
+        state.set_device_power("a", false, all.into_iter());
+        assert_eq!(state.lighting_for("a").brightness, 0.0);
+        assert!(!state.is_on("a") && state.is_on("b"));
+
+        state.set_device_power("b", false, all.into_iter());
+        assert!(!state.power && state.off.is_empty());
+
+        state.set_device_power("b", true, all.into_iter());
+        assert!(!state.is_on("a") && state.is_on("b"));
+        state.set_device_power("a", true, all.into_iter());
+        assert!(state.is_on("a") && state.is_on("b"));
     }
 
     #[test]

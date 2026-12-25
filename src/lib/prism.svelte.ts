@@ -1,6 +1,6 @@
 import { connect, type Backend } from "./api";
 import { t } from "./i18n";
-import type { ColorOrder, CustomMode, DeviceInfo, Frame, Lighting, LightingState, UpdateStatus } from "./types";
+import type { ColorOrder, CustomMode, DeviceInfo, Frame, HomeForm, HomeStatus, Lighting, LightingState, UpdateStatus } from "./types";
 
 /** Enough for smooth light without keeping the interface busy. */
 const FRAME_INTERVAL = 50;
@@ -12,10 +12,12 @@ class Prism {
   devices = $state.raw<DeviceInfo[]>([]);
   frame = $state.raw<Frame>({});
   update = $state.raw<UpdateStatus>({ step: "unknown", version: null, progress: 0, problem: null });
+  home = $state.raw<HomeStatus>({ enabled: false, host: "", port: 1883, username: "", has_password: false, status: "off" });
   lighting = $state<LightingState>({
     power: true,
     shared: { effect: "static", color: [0, 0, 0], source: null, palette: [], brightness: 0, speed: 0 },
     overrides: {},
+    off: [],
     led_counts: {},
     color_orders: {},
     delays: {},
@@ -46,6 +48,8 @@ class Prism {
       this.backend.onLightingChanged((lighting) => (this.lighting = lighting));
       this.backend.onUpdateChanged((update) => (this.update = update));
       this.update = await this.backend.update();
+      this.backend.onHomeChanged((home) => (this.home = home));
+      this.home = await this.backend.home();
       this.ready = true;
       void this.#poll();
     } catch (error) {
@@ -65,6 +69,13 @@ class Prism {
   setFollows(id: string, follows: boolean) {
     if (follows) delete this.lighting.overrides[id];
     else this.lighting.overrides[id] = $state.snapshot(this.lighting.shared) as Lighting;
+    this.#send();
+  }
+
+  /** Leaves one device dark, or lights it again. */
+  setOff(id: string, off: boolean) {
+    this.lighting.off = this.lighting.off.filter((other) => other !== id);
+    if (off) this.lighting.off.push(id);
     this.#send();
   }
 
@@ -111,6 +122,11 @@ class Prism {
   async detect() {
     this.devices = await this.backend.detect();
     if (!this.devices.some((d) => d.id === this.selected)) this.selected = null;
+  }
+
+  async setHome(form: HomeForm) {
+    await this.backend.setHome(form);
+    this.home = await this.backend.home();
   }
 
   togglePower() {

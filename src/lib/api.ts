@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { DeviceInfo, Frame, HardwareReport, LightingState, Snapshot, UpdateStatus } from "./types";
+import type { DeviceInfo, Frame, HardwareReport, HomeForm, HomeStatus, LightingState, Snapshot, UpdateStatus } from "./types";
 
 export interface Backend {
   snapshot(): Promise<Snapshot>;
@@ -18,6 +18,10 @@ export interface Backend {
   /** Downloads the update, then closes Prism to install it. */
   installUpdate(): Promise<void>;
   onUpdateChanged(handler: (status: UpdateStatus) => void): void;
+  home(): Promise<HomeStatus>;
+  /** Saves how to reach Home Assistant, then connects or disconnects. */
+  setHome(form: HomeForm): Promise<void>;
+  onHomeChanged(handler: (status: HomeStatus) => void): void;
   window(action: "minimize" | "toggleMaximize" | "close"): void;
 }
 
@@ -36,6 +40,11 @@ const tauri: Backend = {
   installUpdate: () => invoke("install_update"),
   onUpdateChanged: (handler) => {
     void listen<UpdateStatus>("update-changed", (event) => handler(event.payload));
+  },
+  home: () => invoke("get_home"),
+  setHome: (form) => invoke("set_home", { form }),
+  onHomeChanged: (handler) => {
+    void listen<HomeStatus>("home-changed", (event) => handler(event.payload));
   },
   window: (action) => void getCurrentWindow()[action](),
 };

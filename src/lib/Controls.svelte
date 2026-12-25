@@ -129,6 +129,10 @@
     <div class="live" style:--live={live} aria-hidden="true"></div>
     {#if device}
       <label class="follow">
+        <input type="checkbox" role="switch" checked={!prism.lighting.off.includes(device.id)} onchange={(e) => prism.setOff(device.id, !e.currentTarget.checked)} />
+        {t.deviceOn}
+      </label>
+      <label class="follow">
         <input type="checkbox" role="switch" checked={!own} onchange={(e) => prism.setFollows(device.id, e.currentTarget.checked)} />
         {t.follows}
       </label>

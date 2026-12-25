@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod home;
 mod memory;
 mod store;
 mod system;
 mod tray;
 mod update;
 
+use home::Home;
 use prism_core::{
     demo::DemoProvider,
     drivers,
@@ -32,6 +34,7 @@ struct Prism {
     notes: Mutex<Vec<String>>,
     lighting: Mutex<LightingState>,
     store: Store,
+    home: Home,
 }
 
 impl Prism {
@@ -39,13 +42,23 @@ impl Prism {
         lock(&self.lighting).clone()
     }
 
-    fn set_lighting(&self, state: LightingState) {
-        let state = state.sanitized();
-        *lock(&self.lighting) = state.clone();
-        if let Some(engine) = lock(&self.engine).as_ref() {
-            engine.set_state(state.clone());
+    /// None while they are being searched for.
+    fn devices(&self) -> Option<Vec<DeviceInfo>> {
+        lock(&self.engine).as_ref().map(|e| e.devices().to_vec())
+    }
+
+    fn change(&self, change: impl FnOnce(&mut LightingState)) {
+        {
+            let mut state = lock(&self.lighting);
+            change(&mut state);
+            *state = std::mem::take(&mut *state).sanitized();
         }
-        self.store.save(state);
+        if let Some(engine) = lock(&self.engine).as_ref() {
+            // Read again, because another change may have come in between.
+            engine.set_state(self.lighting());
+        }
+        self.store.save(self.lighting());
+        self.home.changed();
     }
 
     /// Reads from the engine, or gives an empty value while there is none.
@@ -65,6 +78,7 @@ impl Prism {
         // The lighting may have changed during the search.
         new.set_state(self.lighting());
         *engine = Some(new);
+        self.home.changed();
     }
 }
 
@@ -99,7 +113,7 @@ fn get_snapshot(app: AppHandle, prism: State<Prism>) -> Snapshot {
 
 #[tauri::command]
 fn set_lighting(prism: State<Prism>, lighting: LightingState) {
-    prism.set_lighting(lighting);
+    prism.change(|state| *state = lighting);
 }
 
 #[tauri::command]
@@ -130,12 +144,16 @@ async fn enable_memory(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn toggle_power(app: &AppHandle) {
+/// Changes the lighting from outside the window, and tells the window.
+fn change_lighting(app: &AppHandle, change: impl FnOnce(&mut LightingState, &[DeviceInfo])) {
     let prism = app.state::<Prism>();
-    let mut lighting = prism.lighting();
-    lighting.power = !lighting.power;
-    prism.set_lighting(lighting.clone());
-    let _ = app.emit(STATE_EVENT, lighting);
+    let devices = prism.devices().unwrap_or_default();
+    prism.change(|state| change(state, &devices));
+    let _ = app.emit(STATE_EVENT, prism.lighting());
+}
+
+fn toggle_power(app: &AppHandle) {
+    change_lighting(app, |state, _| state.power = !state.power);
 }
 
 /// Shows the window, building it again if it was closed to free its memory.
@@ -193,7 +211,10 @@ fn main() -> ExitCode {
                 notes: Mutex::new(notes),
                 lighting: Mutex::new(lighting),
                 store,
+                home: Home::open(app.path().app_config_dir()?),
             });
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move { home::connect(&handle).await });
             app.manage(update::Updates::new());
             update::watch(app.handle().clone());
             tray::create(app.handle())?;
@@ -209,6 +230,8 @@ fn main() -> ExitCode {
             scan_hardware,
             detect_devices,
             enable_memory,
+            home::get_home,
+            home::set_home,
             update::get_update,
             update::check_update,
             update::install_update

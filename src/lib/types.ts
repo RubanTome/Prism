@@ -38,6 +38,8 @@ export interface LightingState {
   power: boolean;
   shared: Lighting;
   overrides: Record<string, Lighting>;
+  /** Ids of the devices that stay dark while the others shine. */
+  off: string[];
   led_counts: Record<string, number>;
   color_orders: Record<string, ColorOrder>;
   /** Extra milliseconds before a device shows a colour. */
@@ -69,6 +71,25 @@ export interface UpdateStatus {
   /** How much is downloaded, in percent. */
   progress: number;
   problem: "check" | "install" | null;
+}
+
+/** Mirrors src-tauri/src/home/mod.rs. */
+export interface HomeStatus {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username: string;
+  has_password: boolean;
+  status: "off" | "connecting" | "connected" | "unreachable" | "refused";
+}
+
+export interface HomeForm {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username: string;
+  /** Null keeps the saved one. */
+  password: string | null;
 }
 
 export interface HardwareReport {

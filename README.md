@@ -21,8 +21,24 @@ One Windows app for every RGB light in a gaming PC: same colors everywhere, low 
 | Corsair Vengeance RGB Pro and Pro SL DDR4 memory, on AMD boards | Working. Prism offers to install the [PawnIO](https://pawnio.eu) driver it needs |
 | Logitech mice | Planned |
 | Built-in updates, signed and installed when you agree | Working |
-| Home Assistant through MQTT | Planned |
+| [Home Assistant](#home-assistant) through MQTT | Works with a test broker, to be confirmed on a full installation |
 | LCD screens on coolers and graphics cards | Planned, needs protocol research |
+
+## Home Assistant
+
+Prism announces itself through [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery), so
+there is nothing to install in Home Assistant besides its MQTT integration.
+
+1. Set up an MQTT broker. With Home Assistant OS, install the Mosquitto broker app (formerly add-on). With Home
+   Assistant in Docker, run [Mosquitto](https://hub.docker.com/_/eclipse-mosquitto) in a container next to it.
+2. Create a login for Prism in the broker, and add the MQTT integration under Settings > Devices & services.
+3. In Prism, open Settings, then enter the address of the broker, its port (usually 1883) and that login.
+
+You get one light for everything and one per device, with colors, brightness, effects and your saved modes, plus the
+effect speed and a button that syncs all devices. The lights show as unavailable while the PC is off.
+
+Prism connects without TLS: keep the broker on your home network, and use the remote access of Home Assistant from
+outside. Windows encrypts the saved password.
 
 ## Build
 
