@@ -46,7 +46,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const gpuReadings: Reading[] = ["temperature", "clock", "usage", "fan", "memoryClock", "memoryUsage", "power"];
 const screen = (info: ScreenInfo): ScreenStatus => ({
   info,
-  state: { on: true, content: "readings", look: 0, readings: ["temperature", "fan", "name"], seconds: 5, color: [0, 255, 255], turn: 0, cycle: ["readings", "picture"], over_picture: true },
+  state: { on: true, content: "readings", look: 0, readings: ["temperature", "fan", "name"], seconds: 5, color: [0, 255, 255], turn: 0, cycle: ["readings", "picture"], over_picture: true, place: [146, 64] },
   configured: false,
   picture: null,
   progress: null,
@@ -54,8 +54,8 @@ const screen = (info: ScreenInfo): ScreenStatus => ({
   readings: {},
 });
 let screens = [
-  screen({ id: "demo-gpu", width: 320, height: 170, round: false, looks: [gpuReadings, gpuReadings, gpuReadings], tinted: false, contents: ["readings", "picture", "mascot", "cycle"], can_turn_off: true, readings_on_picture: true, max_frames: 1, max_seconds: 30, turns: [0, 2], times: { picture: 35, animation: 130, frame: 20 } }),
-  screen({ id: "demo-cooler", width: 320, height: 320, round: true, looks: [["temperature", "clock", "name"], ["temperature", "clock", "name"], ["temperature", "clock", "name"], ["temperature", "clock", "fan", "pump", "threads", "name"]], tinted: true, contents: ["readings", "picture"], can_turn_off: false, readings_on_picture: false, max_frames: 1, max_seconds: 3, turns: [0, 1, 2, 3], times: { picture: 52, animation: 52, frame: 0 } }),
+  screen({ id: "demo-gpu", width: 320, height: 170, round: false, looks: [gpuReadings, gpuReadings, gpuReadings], tinted: false, contents: ["readings", "picture", "mascot", "cycle"], can_turn_off: true, readings_on_picture: [160, 98], max_frames: 1, max_seconds: 30, turns: [0, 2], times: { picture: 35, animation: 130, frame: 20 } }),
+  screen({ id: "demo-cooler", width: 320, height: 320, round: true, looks: [["temperature", "clock", "name"], ["temperature", "clock", "name"], ["temperature", "clock", "name"], ["temperature", "clock", "fan", "pump", "threads", "name"]], tinted: true, contents: ["readings", "picture"], can_turn_off: false, readings_on_picture: null, max_frames: 1, max_seconds: 3, turns: [0, 1, 2, 3], times: { picture: 52, animation: 52, frame: 0 } }),
 ];
 const pictures: Record<string, Uint8Array<ArrayBuffer>> = {};
 let showScreen = (_: ScreenStatus) => {};

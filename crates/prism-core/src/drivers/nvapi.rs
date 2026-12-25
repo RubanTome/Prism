@@ -2,6 +2,8 @@
 //!
 //! Function ids and structures come from OpenRGB (NVFC and i2c_smbus_nvapi,
 //! by Adam Honse). SPDX-License-Identifier: GPL-2.0-or-later
+//!
+//! The structures for the memory and the power are as in LibreHardwareMonitor.
 
 use crate::{screen::Reading, DeviceError};
 use std::{ffi::c_void, mem::transmute, ptr::null_mut, time::Duration};
@@ -17,6 +19,7 @@ type EnumGpus = unsafe extern "C" fn(*mut Handle, *mut i32) -> i32;
 type PciIds = unsafe extern "C" fn(Handle, *mut u32, *mut u32, *mut u32, *mut u32) -> i32;
 type Transfer = unsafe extern "C" fn(Handle, *mut I2cInfo, *mut u32) -> i32;
 type Table = unsafe extern "C" fn(Handle, *mut u32) -> i32;
+type MemoryInfo = unsafe extern "C" fn(Handle, *mut Memory) -> i32;
 type Thermal = unsafe extern "C" fn(Handle, u32, *mut u32) -> i32;
 type Tach = unsafe extern "C" fn(Handle, *mut u32) -> i32;
 
@@ -38,6 +41,26 @@ struct I2cInfo {
     is_port_set: u32,
 }
 
+/// NV_GPU_MEMORY_INFO_EX_V1, in bytes
+#[repr(C)]
+#[derive(Default)]
+struct Memory {
+    version: u32,
+    total: u64,
+    available: u64,
+    system: u64,
+    shared: u64,
+    free: u64,
+    moved: [u64; 4],
+}
+
+impl Memory {
+    fn used_percent(&self) -> Option<u32> {
+        let used = self.total.checked_sub(self.free)?;
+        (used * 100).checked_div(self.total).map(|part| part as u32)
+    }
+}
+
 const VERSION: u32 = (3 << 16) | size_of::<I2cInfo>() as u32;
 /// Values of NV_I2C_SPEED. Screens lose bytes when the bus runs faster.
 const USUAL_SPEED: u32 = 0;
@@ -56,6 +79,11 @@ const ATTEMPT_GAP: Duration = Duration::from_millis(3);
 const THERMAL: (usize, u32) = (2 + 3 * 5, 2);
 const CLOCKS: (usize, u32) = (2 + 32 * 2, 2);
 const USAGE: (usize, u32) = (2 + 8 * 2, 1);
+/// How many parts are measured, then four of them: the part, nothing, its power
+/// in thousandths of a percent of what the card may use, nothing.
+const POWER: (usize, u32) = (2 + 4 * 4, 1);
+/// The place of the memory clock in the list of clocks.
+const MEMORY_CLOCK: usize = 4;
 const ALL_SENSORS: u32 = 15;
 /// The part of the card a sensor measures.
 const ON_GPU: u32 = 1;
@@ -67,9 +95,17 @@ fn table<const N: usize>(version: u32) -> [u32; N] {
     table
 }
 
-/// The first value of a list where each one follows whether it is known.
-fn first_known<const N: usize>(table: &[u32; N]) -> Option<u32> {
-    (table[2] & 1 == 1).then_some(table[3])
+/// A value of a list where each one follows whether it is known.
+fn known<const N: usize>(table: &[u32; N], place: usize) -> Option<u32> {
+    let at = 2 + place * 2;
+    (table[at] & 1 == 1).then_some(table[at + 1])
+}
+
+/// In thousandths of a percent. The whole card is the first part.
+fn power(table: &[u32; POWER.0]) -> Option<u32> {
+    let parts = table[2..].as_chunks::<4>().0;
+    let mut whole = (parts.iter().take(table[1] as usize)).filter(|part| part[0] == 0);
+    whole.next().map(|part| part[2])
 }
 
 fn gpu_temperature(table: &[u32; THERMAL.0]) -> Option<u32> {
@@ -91,6 +127,8 @@ pub struct Gpu {
     thermal: Option<Thermal>,
     clocks: Option<Table>,
     usage: Option<Table>,
+    power: Option<Table>,
+    memory: Option<MemoryInfo>,
     pub vendor: u16,
     pub device: u16,
     pub subsystem_vendor: u16,
@@ -129,6 +167,9 @@ pub fn gpus() -> Result<Vec<Gpu>, DeviceError> {
         let clocks: Option<Table> = find(0xDCB6_16C3).ok().map(|f| transmute(f));
         let usage: Option<Table> = find(0x60DE_D2ED).ok().map(|f| transmute(f));
 
+        let power: Option<Table> = find(0xEDCF_624E).ok().map(|f| transmute(f));
+        let memory: Option<MemoryInfo> = find(0xC059_9498).ok().map(|f| transmute(f));
+
         check(initialize())?;
         let mut handles = [null_mut(); 64];
         let mut count = 0;
@@ -152,6 +193,8 @@ pub fn gpus() -> Result<Vec<Gpu>, DeviceError> {
                 thermal,
                 clocks,
                 usage,
+                power,
+                memory,
                 vendor: device as u16,
                 device: (device >> 16) as u16,
                 subsystem_vendor: subsystem as u16,
@@ -217,21 +260,44 @@ impl Gpu {
                     .ok()?;
                 gpu_temperature(&sensors)
             }
-            Reading::Clock => {
+            Reading::Clock | Reading::MemoryClock => {
+                let place = if reading == Reading::Clock {
+                    0
+                } else {
+                    MEMORY_CLOCK
+                };
                 let mut clocks = table::<{ CLOCKS.0 }>(CLOCKS.1);
                 // SAFETY: as above, with NvAPI_GPU_GetAllClockFrequencies.
                 check(unsafe { self.clocks?(self.handle, clocks.as_mut_ptr()) }).ok()?;
-                // Given in kHz, the graphics clock first.
-                first_known(&clocks).map(|khz| khz / 1000)
+                // Given in kHz.
+                known(&clocks, place).map(|khz| khz / 1000)
             }
             Reading::Usage => {
                 let mut usage = table::<{ USAGE.0 }>(USAGE.1);
                 // SAFETY: as above, with NvAPI_GPU_GetDynamicPstatesInfoEx.
                 check(unsafe { self.usage?(self.handle, usage.as_mut_ptr()) }).ok()?;
-                first_known(&usage)
+                known(&usage, 0)
+            }
+            Reading::MemoryUsage => {
+                let mut memory = Memory {
+                    version: 1 << 16 | size_of::<Memory>() as u32,
+                    ..Default::default()
+                };
+                // SAFETY: as above, with NvAPI_GPU_GetMemoryInfoEx.
+                check(unsafe { self.memory?(self.handle, &mut memory) }).ok()?;
+                memory.used_percent()
             }
             _ => None,
         }
+    }
+
+    /// In thousandths of a percent of what the card may use.
+    pub fn power(&self) -> Option<u32> {
+        let mut parts = table::<{ POWER.0 }>(POWER.1);
+        // SAFETY: the signature matches NvAPI_GPU_ClientPowerTopologyGetStatus,
+        // and the version tells the size.
+        check(unsafe { self.power?(self.handle, parts.as_mut_ptr()) }).ok()?;
+        power(&parts)
     }
 
     fn transfer(
@@ -299,15 +365,34 @@ mod tests {
         assert_eq!(table::<{ THERMAL.0 }>(THERMAL.1)[0], 0x2_0044);
         assert_eq!(table::<{ CLOCKS.0 }>(CLOCKS.1)[0], 0x2_0108);
         assert_eq!(table::<{ USAGE.0 }>(USAGE.1)[0], 0x1_0048);
+        assert_eq!(table::<{ POWER.0 }>(POWER.1)[0], 0x1_0048);
+        assert_eq!(size_of::<Memory>(), 80);
+        assert_eq!(std::mem::offset_of!(Memory, free), 40);
     }
 
     #[test]
     fn only_known_values_are_read() {
         let mut usage = table::<{ USAGE.0 }>(USAGE.1);
         usage[3] = 42;
-        assert_eq!(first_known(&usage), None);
+        assert_eq!(known(&usage, 0), None);
         usage[2] = 1;
-        assert_eq!(first_known(&usage), Some(42));
+        assert_eq!(known(&usage, 0), Some(42));
+
+        let mut clocks = table::<{ CLOCKS.0 }>(CLOCKS.1);
+        clocks[2..4].copy_from_slice(&[1, 1_800_000]);
+        assert_eq!(known(&clocks, MEMORY_CLOCK), None);
+        clocks[10..12].copy_from_slice(&[1, 9_501_000]);
+        assert_eq!(known(&clocks, MEMORY_CLOCK), Some(9_501_000));
+
+        let mut parts = table::<{ POWER.0 }>(POWER.1);
+        assert_eq!(power(&parts), None);
+        parts[1..10].copy_from_slice(&[2, 1, 0, 60_000, 0, 0, 0, 55_500, 0]);
+        assert_eq!(power(&parts), Some(55_500));
+
+        let mut memory = Memory::default();
+        assert_eq!(memory.used_percent(), None);
+        (memory.total, memory.free) = (8 << 30, 6 << 30);
+        assert_eq!(memory.used_percent(), Some(25));
 
         let mut sensors = table::<{ THERMAL.0 }>(THERMAL.1);
         // The memory of the card, then the card itself

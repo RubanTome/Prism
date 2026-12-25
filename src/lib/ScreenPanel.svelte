@@ -2,7 +2,7 @@
   import { fromHex, toHex } from "./color";
   import ColorField from "./ColorField.svelte";
   import { language, t } from "./i18n";
-  import { atOnce, compose, drawOver, Pictures, readingName, shownReadings, toPixels, type Draft } from "./screen-art";
+  import { atOnce, compose, drawOver, fonts, Pictures, readingName, shownReadings, toPixels, type Draft } from "./screen-art";
   import { screens } from "./screens.svelte";
   import type { Reading, Rgb, ScreenContent, ScreenStatus } from "./types";
 
@@ -37,7 +37,7 @@
 
   // ---- The picture being prepared ----
 
-  const blank: Draft = { zoom: 1, x: 0, y: 0, text: "", textColor: [255, 255, 255], textSize: 0.2, textPlace: 0.5, back: [0, 0, 0] };
+  const blank: Draft = { zoom: 1, x: 0, y: 0, text: "", textColor: [255, 255, 255], font: fonts[0], textSize: 0.2, textPlace: [0.5, 0.5], back: [0, 0, 0] };
   let draft = $state<Draft>({ ...blank });
   let editing = $state(false);
   let pictures = $state.raw<Pictures | null>(null);
@@ -108,19 +108,45 @@
     return { ...next, x: Math.min(x, Math.max(-x, next.x)), y: Math.min(y, Math.max(-y, next.y)) };
   }
 
+  const inside = (value: number, most: number) => Math.min(most, Math.max(0, value));
+
+  /** Where the readings are over the picture. Only whole pixels are kept. */
+  const room = $derived(info.readings_on_picture ?? [1, 1]);
+  function put(place: [number, number]) {
+    screens.edit(info.id, { place: [Math.round(inside(place[0], room[0])), Math.round(inside(place[1], room[1]))] });
+  }
+
+  /** Size of the text in the preview, and what the pointer holds, from where it was. */
+  let textBox: [number, number] = [0, 0];
+  let held: { what: "text" | "picture" | "readings"; from: [number, number]; x: number; y: number } | null = null;
+  const movable = $derived(editing ? !!pictures || !!draft.text.trim() : over && shown.on);
+
   function drag(event: PointerEvent & { currentTarget: HTMLElement }) {
-    if (!editing || !pictures) return;
-    if (event.type === "pointerdown") return event.currentTarget.setPointerCapture(event.pointerId);
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    if (!movable) return;
     const part = info.width / event.currentTarget.clientWidth;
-    draft = moved({ ...draft, x: draft.x + event.movementX * part, y: draft.y + event.movementY * part });
+    const [x, y] = [event.offsetX * part, event.offsetY * part];
+    if (event.type === "pointerdown") {
+      event.currentTarget.setPointerCapture(event.pointerId);
+      const [middle, line] = [draft.textPlace[0] * info.width, draft.textPlace[1] * info.height];
+      const onText = Math.abs(x - middle) <= textBox[0] / 2 && Math.abs(y - line) <= textBox[1] / 2;
+      if (!editing) held = { what: "readings", from: [...shown.place], x, y };
+      else if (textBox[0] && (onText || !pictures)) held = { what: "text", from: [...draft.textPlace], x, y };
+      else held = { what: "picture", from: [draft.x, draft.y], x, y };
+      return;
+    }
+    if (!held || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    const [right, down] = [x - held.x, y - held.y];
+    const [a, b] = held.from;
+    if (held.what === "readings") put([a + right, b + down]);
+    else if (held.what === "text") draft = { ...draft, textPlace: [inside(a + right / info.width, 1), inside(b + down / info.height, 1)] };
+    else draft = moved({ ...draft, x: a + right, y: b + down });
   }
 
   function preview(canvas: HTMLCanvasElement) {
     const pen = canvas.getContext("2d")!;
     $effect(() => {
       if (editing) {
-        compose(pen, info, draft, first, pictures?.size ?? [1, 1]);
+        textBox = compose(pen, info, draft, first, pictures?.size ?? [1, 1]);
         // Shows where the values will be, to place the picture around them.
         const [reading] = shownReadings(status);
         if (info.readings_on_picture && shown.over_picture && reading) drawOver(pen, status, reading);
@@ -169,7 +195,7 @@
 {/snippet}
 
 <canvas
-  class={{ round: info.round, movable: editing && pictures }}
+  class={{ round: info.round, movable }}
   width={info.width}
   height={info.height}
   aria-hidden="true"
@@ -204,7 +230,14 @@
   <textarea rows="2" maxlength="80" placeholder={t.pictureText} aria-label={t.pictureText} bind:value={draft.text}></textarea>
   {#if draft.text.trim()}
     {@render slider(t.textSize, `${Math.round(draft.textSize * 100)} %`, draft.textSize, 0.08, 0.6, 0.01, (v) => (draft.textSize = v))}
-    {@render slider(t.textPlace, `${Math.round((1 - draft.textPlace) * 100)} %`, 1 - draft.textPlace, 0.05, 0.95, 0.01, (v) => (draft.textPlace = 1 - v))}
+    {@render slider(t.placeAcross, `${Math.round(draft.textPlace[0] * 100)} %`, draft.textPlace[0], 0, 1, 0.01, (v) => (draft.textPlace[0] = v))}
+    {@render slider(t.placeDown, `${Math.round(draft.textPlace[1] * 100)} %`, draft.textPlace[1], 0, 1, 0.01, (v) => (draft.textPlace[1] = v))}
+    <label class="pick">
+      {t.font}
+      <select bind:value={draft.font}>
+        {#each fonts as font (font)}<option value={font} style:font-family={font}>{font.replace(" Variable", "")}</option>{/each}
+      </select>
+    </label>
     <label class="pick">{t.textColor}<input type="color" value={toHex(draft.textColor)} oninput={(e) => color(e.currentTarget.value, (c) => (draft.textColor = c))} /></label>
   {/if}
   <details>
@@ -271,13 +304,18 @@
     </section>
   {/if}
 
+  {#if uses("picture") && !info.readings_on_picture}<p class="hint">{t.notOverPicture}</p>{/if}
   {#if uses("picture") && info.readings_on_picture}
     <section>
       <label class="follow">
         <input type="checkbox" role="switch" checked={shown.over_picture} onchange={(e) => screens.edit(info.id, { over_picture: e.currentTarget.checked })} />
         {t.overPicture}
       </label>
-      {#if over}<p class="hint">{t.aboutOverPicture}</p>{/if}
+      {#if over}
+        <p class="hint">{t.aboutOverPicture}</p>
+        {@render slider(t.placeAcross, `${Math.round((shown.place[0] / room[0]) * 100)} %`, shown.place[0], 0, room[0], 1, (v) => put([v, shown.place[1]]))}
+        {@render slider(t.placeDown, `${Math.round((shown.place[1] / room[1]) * 100)} %`, shown.place[1], 0, room[1], 1, (v) => put([shown.place[0], v]))}
+      {/if}
     </section>
   {/if}
 

@@ -97,7 +97,7 @@ impl Lcd {
                 tinted: true,
                 contents: vec![Content::Readings, Content::Picture],
                 can_turn_off: false,
-                readings_on_picture: false,
+                readings_on_picture: None,
                 max_seconds: MAX_SECONDS,
                 max_frames: 1,
                 turns: vec![0, 1, 2, 3],

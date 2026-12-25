@@ -78,8 +78,8 @@ export interface ScreenInfo {
   tinted: boolean;
   contents: ScreenContent[];
   can_turn_off: boolean;
-  /** Whether the screen can draw the readings over a picture. */
-  readings_on_picture: boolean;
+  /** The furthest place for readings over a picture, or null when the screen cannot write them. */
+  readings_on_picture: [number, number] | null;
   max_frames: number;
   /** Longest time each reading or each content can stay. */
   max_seconds: number;
@@ -101,6 +101,8 @@ export interface ScreenState {
   cycle: ScreenContent[];
   /** Draws the readings over the picture. */
   over_picture: boolean;
+  /** Where the readings start over the picture, from the top left. */
+  place: [number, number];
 }
 
 export interface ScreenStatus {
