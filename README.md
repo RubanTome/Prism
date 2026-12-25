@@ -22,7 +22,7 @@ One Windows app for every RGB light in a gaming PC: same colors everywhere, low 
 | Logitech mice | Planned |
 | Built-in updates, signed and installed when you agree | Working |
 | [Home Assistant](#home-assistant) through MQTT | Works with a test broker, to be confirmed on a full installation |
-| LCD screens on coolers and graphics cards | Planned, needs protocol research |
+| Screens of the two AORUS devices above: readings, pictures, text, animations on the card | Written from captures and other projects, to be confirmed on the devices |
 
 ## Home Assistant
 
@@ -77,9 +77,13 @@ The 3D objects in `src/lib/scene` are built, and their light baked, by a Blender
 
 Work happens on branches such as `feat/aorus-cooler`, and pull request titles follow
 [Conventional Commits](https://www.conventionalcommits.org). To request a device, open an issue with the report from
-the Hardware page. It contains no serial numbers. Drivers never write to the permanent memory of a device.
+the Hardware page. It contains no serial numbers. Drivers never write lighting to the permanent memory of a device:
+only the pictures you send to a screen are stored in it.
 
 ## License
 
 [GPL-3.0-or-later](LICENSE). Device identifiers and protocols build on the work of
-[OpenRGB](https://openrgb.org) (GPL-2.0-or-later).
+[OpenRGB](https://openrgb.org) (GPL-2.0-or-later). The screen of the graphics card builds on
+[aorus-rtx30-lcd](https://github.com/whiwoon/aorus-rtx30-lcd),
+[aorus-rtx3070-master-lcd-fix](https://github.com/Otm02/aorus-rtx3070-master-lcd-fix) and
+[AorusLcd](https://github.com/CodeTorchAI/AorusLcd) (MIT).

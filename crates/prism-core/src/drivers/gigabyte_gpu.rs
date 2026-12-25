@@ -67,8 +67,8 @@ impl Provider for GigabyteGpu {
                     let gpu = Arc::new(Mutex::new(gpu));
                     let card = Card::new(Arc::clone(&gpu), model, number);
                     match gigabyte_lcd::find(&gpu, &card.info.id) {
-                        Ok(screen) => {
-                            found.notes.push(format!("{ids} screen ready"));
+                        Ok((screen, firmware)) => {
+                            found.notes.push(format!("{ids} screen ready, {firmware}"));
                             found.screens.push(screen);
                         }
                         Err(e) => found.notes.push(format!("{ids} screen: {e}")),

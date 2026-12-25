@@ -95,7 +95,7 @@ fn screens() -> Vec<Box<dyn Screen>> {
         turns: vec![0, 2],
         times: UploadTimes {
             picture: 35,
-            animation: 80,
+            animation: 130,
             frame: 20,
         },
     };

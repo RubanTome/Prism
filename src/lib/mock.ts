@@ -54,7 +54,7 @@ const screen = (info: ScreenInfo): ScreenStatus => ({
   readings: {},
 });
 let screens = [
-  screen({ id: "demo-gpu", width: 320, height: 170, round: false, looks: [gpuReadings, gpuReadings, gpuReadings], tinted: false, contents: ["readings", "picture", "mascot", "cycle"], can_turn_off: true, max_frames: 60, turns: [0, 2], times: { picture: 35, animation: 80, frame: 20 } }),
+  screen({ id: "demo-gpu", width: 320, height: 170, round: false, looks: [gpuReadings, gpuReadings, gpuReadings], tinted: false, contents: ["readings", "picture", "mascot", "cycle"], can_turn_off: true, max_frames: 60, turns: [0, 2], times: { picture: 35, animation: 130, frame: 20 } }),
   screen({ id: "demo-cooler", width: 320, height: 320, round: true, looks: [["name"], ["name"], ["name"], ["fan", "pump", "name"]], tinted: true, contents: ["readings", "picture"], can_turn_off: false, max_frames: 1, turns: [0, 1, 2, 3], times: { picture: 52, animation: 52, frame: 0 } }),
 ];
 const pictures: Record<string, Uint8Array<ArrayBuffer>> = {};

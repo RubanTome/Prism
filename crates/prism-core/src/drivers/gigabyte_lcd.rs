@@ -50,8 +50,9 @@ const ANIMATION_MODE: u8 = 6;
 const MASCOT_MODE: u8 = 7;
 const CYCLE_MODE: u8 = 10;
 
-/// The only firmware whose uploads are known.
-const KNOWN_FIRMWARE: u8 = 0x23;
+/// The only firmware whose uploads are known: 2.3. Other 2.x ones have the same
+/// looks, and get nothing else.
+const UPLOAD_FIRMWARE: u8 = 0x23;
 
 /// Order of the readings in the commands. Frames per second are never sent.
 const ORDER: [Option<Reading>; 8] = [
@@ -75,7 +76,7 @@ const FORGET: Duration = Duration::from_millis(1400);
 const ATTEMPTS: usize = 5;
 /// After an animation, the screen clears the other half of its memory by itself.
 /// Reading the animation meanwhile can make it restart, so it waits on a look.
-const CLEANING: Duration = Duration::from_secs(40);
+const CLEANING: Duration = Duration::from_secs(90);
 /// Longest animation that is not unreasonably slow to send.
 const MAX_FRAMES: usize = 60;
 
@@ -113,20 +114,34 @@ fn command(code: u8, arguments: &[u8]) -> Page {
     page(&[&[code][..], &MAGIC, arguments].concat())
 }
 
-/// The screen of a card, or why it is left alone.
-pub fn find(gpu: &Arc<Mutex<nvapi::Gpu>>, id: &str) -> Result<Box<dyn Screen>, DeviceError> {
+/// The screen of a card and its firmware, or why it is left alone.
+pub fn find(
+    gpu: &Arc<Mutex<nvapi::Gpu>>,
+    id: &str,
+) -> Result<(Box<dyn Screen>, String), DeviceError> {
     let bus = CardBus(Arc::clone(gpu));
-    identify(&bus)?;
-    Ok(Box::new(Lcd::new(Box::new(bus), Some(Arc::clone(gpu)), id)))
+    let firmware = identify(&bus).or_else(|_| {
+        // The bus may have been busy.
+        std::thread::sleep(FORGET);
+        identify(&bus)
+    })?;
+    let mut lcd = Lcd::new(Box::new(bus), Some(Arc::clone(gpu)), id);
+    let mut text = format!("firmware {}.{}", firmware >> 4, firmware & 15);
+    if firmware != UPLOAD_FIRMWARE {
+        lcd.info.contents = vec![Content::Readings, Content::Mascot];
+        text += ", no pictures";
+    }
+    Ok((Box::new(lcd), text))
 }
 
 /// Checks that the right controller answers, before anything else is sent.
-fn identify(bus: &dyn Bus) -> Result<(), DeviceError> {
+/// Gives its firmware.
+fn identify(bus: &dyn Bus) -> Result<u8, DeviceError> {
     let reply = bus.ask(&command(FIRMWARE, &[]))?;
-    if reply[0] != FIRMWARE || reply[1] != KNOWN_FIRMWARE {
+    if reply[0] != FIRMWARE || reply[1] >> 4 != 2 {
         return Err(DeviceError::Io(format!("unknown answer {reply:02X?}")));
     }
-    Ok(())
+    Ok(reply[1])
 }
 
 struct Lcd {
@@ -164,7 +179,7 @@ impl Lcd {
                 // A page takes 23 ms on the bus and 12 ms to store.
                 times: UploadTimes {
                     picture: 35,
-                    animation: 80,
+                    animation: 130,
                     frame: 20,
                 },
             },
@@ -238,15 +253,16 @@ impl Lcd {
         for kind in [1, 2] {
             send(command(OVERLAY, &[kind, 0xFF, 0xFF, 0xFF]))?;
         }
-        let mode = Self::mode_of(Content::Picture, 0, animated);
-        // An animation goes to the half of the memory that is not on screen, and
-        // the end of the upload swaps them only if this mode is the current one.
-        self.bus.write(&command(MODE, &[mode]))?;
-        pace.wait(if animated {
-            Duration::from_millis(30)
+        if animated {
+            // It goes to the half of the memory that is not on screen, and the end
+            // of the upload swaps them only if this mode is the current one.
+            self.bus.write(&command(MODE, &[ANIMATION_MODE]))?;
+            pace.wait(Duration::from_millis(30))?;
         } else {
-            COMMAND
-        })?;
+            // The old picture is erased, and the screen can restart for ever if it
+            // reads an empty one: it stays on a look until the new one is whole.
+            send(command(MODE, &[1]))?;
+        }
         send(command(MARK, &[BEGIN]))?;
         send(header(picture, pages.len()))?;
         pace.wait(erase_time(pages.len(), animated))?;
@@ -600,7 +616,8 @@ mod tests {
             sent[0][..8],
             [0x66, M[0], M[1], M[2], M[3], 0xAB, 0xCD, 0xEF]
         );
-        assert_eq!(sent[4][..6], [0xE5, M[0], M[1], M[2], M[3], 4]);
+        // Not the mode that shows pictures: this one is erased first.
+        assert_eq!(sent[4][..6], [0xE5, M[0], M[1], M[2], M[3], 1]);
         assert_eq!(sent[5][..6], [0xF2, M[0], M[1], M[2], M[3], 1]);
         assert_eq!(
             sent[6][5..20],
@@ -722,6 +739,6 @@ mod tests {
             }
         }
         assert!(identify(&Echo).is_err());
-        assert!(identify(&FakeBus::default()).is_ok());
+        assert_eq!(identify(&FakeBus::default()).unwrap(), 0x23);
     }
 }
