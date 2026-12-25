@@ -57,6 +57,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// Follows the display language of Windows, like the window does.
-fn is_french() -> bool {
+pub fn is_french() -> bool {
     sys_locale::get_locale().is_some_and(|locale| locale.to_ascii_lowercase().starts_with("fr"))
 }

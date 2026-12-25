@@ -1,7 +1,7 @@
 // Development only: lets `npm run dev` show the interface without the Rust side.
 import type { Backend } from "./api";
 import { hueToRgb } from "./color";
-import type { DeviceInfo, DeviceKind, Frame, LightingState, Rgb, UpdateStatus } from "./types";
+import type { DeviceInfo, DeviceKind, Frame, HomeStatus, LightingState, Rgb, UpdateStatus } from "./types";
 
 const device = (kind: DeviceKind, name: string, leds: number): DeviceInfo => ({
   id: `demo-${kind}`,
@@ -28,11 +28,15 @@ let lighting: LightingState = {
   power: true,
   shared: { effect: "spectrum", color: [64, 120, 255], source: null, palette: [], brightness: 0.85, speed: 0.35 },
   overrides: {},
+  off: [],
   led_counts: {},
   color_orders: {},
   delays: {},
   modes: [],
 };
+
+let home: HomeStatus = { enabled: false, host: "", port: 1883, username: "", has_password: false, status: "off" };
+let showHome = (_: HomeStatus) => {};
 
 let update: UpdateStatus = { step: "available", version: "9.9.9", progress: 0, problem: null };
 let showUpdate = (_: UpdateStatus) => {};
@@ -49,7 +53,7 @@ export const mock: Backend = {
     const frame: Frame = {};
     for (const { id, zones } of devices) {
       const l = lighting.overrides[id] ?? lighting.shared;
-      const level = lighting.power ? l.brightness : 0;
+      const level = lighting.power && !lighting.off.includes(id) ? l.brightness : 0;
       const moving = l.effect === "spectrum" || l.effect === "cycle";
       frame[id] = Array.from({ length: zones[0].leds }, (_, i) => {
         const at = l.effect === "cycle" ? phase : i / zones[0].leds - (moving ? phase : 0);
@@ -94,6 +98,15 @@ export const mock: Backend = {
   },
   onUpdateChanged: (handler) => {
     showUpdate = handler;
+  },
+  home: async () => home,
+  setHome: async ({ password, ...form }) => {
+    const has_password = password === null ? home.has_password : password !== "";
+    home = { ...form, has_password, status: form.enabled ? "connecting" : "off" };
+    if (form.enabled) setTimeout(() => showHome((home = { ...home, status: "connected" })), 900);
+  },
+  onHomeChanged: (handler) => {
+    showHome = handler;
   },
   window: () => {},
 };

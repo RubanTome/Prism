@@ -1,5 +1,6 @@
 <script lang="ts">
   import { glass } from "./glass";
+  import HomeAssistant from "./HomeAssistant.svelte";
   import { t } from "./i18n";
   import { prism } from "./prism.svelte";
   import UpdateAction from "./UpdateAction.svelte";
@@ -30,6 +31,7 @@
       {/if}
     </div>
   </div>
+  <HomeAssistant />
 </section>
 
 <style>
@@ -39,6 +41,8 @@
     display: grid;
     gap: 24px;
     max-width: 780px;
+    max-height: calc(100vh - 68px);
+    overflow-y: auto;
     padding: 30px 34px 34px;
     border-radius: 38px;
   }

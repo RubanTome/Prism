@@ -12,14 +12,17 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 prism-core = { path = "../crates/prism-core" }
+rumqttc = { version = "0.25", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 sys-locale = "0.3"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
+tokio = { version = "1", features = ["sync", "time"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Security_Cryptography",
     "Win32_System_LibraryLoader",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
