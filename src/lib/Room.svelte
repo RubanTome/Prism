@@ -20,7 +20,7 @@
     try {
       renderer = new RoomRenderer(canvas);
     } catch (error) {
-      // The plain colour of the page stays.
+      // The wall from the styles stays, without its rays.
       console.error("Prism wall:", error);
       return;
     }
@@ -65,5 +65,6 @@
     inset: 0;
     width: 100%;
     height: 100%;
+    background: radial-gradient(circle at 42% 45%, var(--wall-lit), var(--wall) 75%);
   }
 </style>

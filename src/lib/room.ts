@@ -113,9 +113,10 @@ export class RoomRenderer {
   #glass!: WebGLProgram;
   #frame!: WebGLFramebuffer;
 
-  /** Fails when the browser has no WebGL. */
+  /** Fails when the browser has no fast WebGL. */
   constructor(readonly canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false });
+    // Without a graphics card the processor would do all the work, and freeze the window.
+    const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, failIfMajorPerformanceCaveat: true });
     if (!gl) throw new Error("WebGL 2 is not available");
     this.#gl = gl;
     this.load();
