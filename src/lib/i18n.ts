@@ -1,4 +1,4 @@
-const en = {
+export const en = {
   lights: "Lights",
   hardware: "Hardware",
   settings: "Settings",
@@ -117,10 +117,12 @@ const en = {
   homePassword: "Password",
   homeConnect: "Connect",
   homeDisconnect: "Disconnect",
+  cardMissing: "No Prism found. In Prism, open Settings and connect it to Home Assistant.",
+  cardOffline: "The PC is off, or Prism is not running.",
   startError: "Prism could not reach its lighting engine. Restart the app.",
 };
 
-const fr: typeof en = {
+export const fr: typeof en = {
   lights: "Éclairage",
   hardware: "Matériel",
   settings: "Réglages",
@@ -239,8 +241,17 @@ const fr: typeof en = {
   homePassword: "Mot de passe",
   homeConnect: "Connecter",
   homeDisconnect: "Déconnecter",
+  cardMissing: "Aucun Prism trouvé. Dans Prism, ouvrez les Réglages et connectez-le à Home Assistant.",
+  cardOffline: "Le PC est éteint, ou Prism n’est pas lancé.",
   startError: "Prism n’arrive pas à joindre son moteur d’éclairage. Redémarrez l’application.",
 };
 
-export const language = navigator.language.toLowerCase().startsWith("fr") ? "fr" : "en";
-export const t = language === "fr" ? fr : en;
+export let language: "fr" | "en" = "en";
+export let t = en;
+
+/** Call before anything is drawn: what is on screen does not change. */
+export function setLanguage(tag: string) {
+  language = tag.toLowerCase().startsWith("fr") ? "fr" : "en";
+  t = language === "fr" ? fr : en;
+}
+setLanguage(navigator.language);

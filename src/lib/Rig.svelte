@@ -1,7 +1,16 @@
 <script lang="ts">
   import { css } from "./color";
-  import { prism } from "./prism.svelte";
-  import type { DeviceKind, Rgb } from "./types";
+  import type { DeviceInfo, DeviceKind, Frame, Rgb } from "./types";
+
+  interface Props {
+    devices: DeviceInfo[];
+    frame: Frame;
+    /** Id of the device being edited, or null for all of them. */
+    selected: string | null;
+    label: (device: DeviceInfo) => string;
+    onselect: (id: string | null) => void;
+  }
+  const { devices: all, frame, selected, label, onselect }: Props = $props();
 
   /** SVG arc number `i` of `n` around a circle, with a small gap between arcs. */
   function arc(cx: number, cy: number, r: number, i: number, n: number) {
@@ -119,11 +128,11 @@
   }
 
   // Rebuilt only when the number of LEDs changes, not with every frame.
-  const keyLeds = $derived(prism.devices.find((d) => d.kind === "keyboard")?.zones.reduce((sum, z) => sum + z.leds, 0) ?? 0);
+  const keyLeds = $derived(all.find((d) => d.kind === "keyboard")?.zones.reduce((sum, z) => sum + z.leds, 0) ?? 0);
   const keys = $derived(keyboard(keyLeds));
   const board = $derived(KEYS_RIGHT + 10 - parseFloat(keys.hit.slice(1)));
 
-  const has = (kind: DeviceKind) => prism.devices.some((d) => d.kind === kind);
+  const has = (kind: DeviceKind) => all.some((d) => d.kind === kind);
   const desk = $derived(has("keyboard") || has("mousepad"));
   const height = $derived(desk ? 776 : 590);
   const width = $derived(has("monitor") ? 960 : 650);
@@ -135,8 +144,8 @@
   // Devices of the same kind share its drawing: each ARGB header gets some of the fans.
   const drawn = $derived(
     [...inside, keys, mousepad, monitor].flatMap((shape) => {
-      const devices = prism.devices.filter((d) => d.kind === shape.kind);
-      const device = devices.find((d) => d.id === prism.selected) ?? devices[0];
+      const devices = all.filter((d) => d.kind === shape.kind);
+      const device = devices.find((d) => d.id === selected) ?? devices[0];
       if (!device) return [];
       const groups = shape.kind === "case" ? fans.length : 1;
       const size = shape.paths.length / groups;
@@ -147,7 +156,7 @@
           shift: shape.kind === "keyboard" || shape.kind === "mousepad" ? shift : 0,
           lights: shape.paths.map((d, i) => {
             const at = shape.at?.[i] ?? (devices.length > 1 ? (i % size) / size : i / shape.paths.length);
-            return { d, color: pick(prism.frame[devices[Math.floor(i / size) % devices.length].id] ?? [], at) };
+            return { d, color: pick(frame[devices[Math.floor(i / size) % devices.length].id] ?? [], at) };
           }),
         },
       ];
@@ -178,7 +187,9 @@
   });
 </script>
 
-<svg class="rig" viewBox="30 10 {width} {height}" role="group">
+<!-- Three layers, because Safari misplaces a blurred canvas inside an SVG. -->
+<div class="rig" style:--width={width} style:--height={height}>
+<svg viewBox="30 10 {width} {height}" aria-hidden="true">
   <defs>
     <linearGradient id="shell" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#fff" stop-opacity="0.5" />
@@ -237,9 +248,9 @@
   <path d="M262 172 L284 212 H240 Z" fill="none" stroke="#fff" stroke-opacity="0.75" stroke-width="3" stroke-linejoin="round" />
 
   <!-- The same lights twice: a soft glow, then the sharp LEDs -->
-  <foreignObject x="30" y="10" {width} {height}>
-    <canvas bind:this={glow} width={width * GLOW} height={height * GLOW}></canvas>
-  </foreignObject>
+</svg>
+<canvas bind:this={glow} width={width * GLOW} height={height * GLOW}></canvas>
+<svg viewBox="30 10 {width} {height}" role="group">
   <g fill="none" stroke-linecap="round">
     {#each drawn as { kind, width, lights, shift } (kind)}
       <g stroke-width={width} class={kind} transform={shift ? `translate(${shift})` : undefined}>
@@ -267,27 +278,36 @@
   {#each drawn as { kind, hit, device, shift } (kind)}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <path
-      class={["hit", prism.selected === device.id && "selected"]}
+      class={["hit", selected === device.id && "selected"]}
       d={hit}
       transform={shift ? `translate(${shift})` : undefined}
-      onclick={() => (prism.selected = prism.selected === device.id ? null : device.id)}
+      onclick={() => onselect(selected === device.id ? null : device.id)}
     >
-      <title>{prism.label(device)}</title>
+      <title>{label(device)}</title>
     </path>
   {/each}
 </svg>
+</div>
 
 <style>
   .rig {
+    position: relative;
+    container-type: size;
     width: 100%;
     height: 100%;
     min-height: 0;
   }
-  canvas {
-    display: block;
+  .rig > * {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
-    filter: blur(13px);
+  }
+  canvas {
+    object-fit: contain;
+    pointer-events: none;
+    /* 13 units of the drawing, whatever its size. */
+    filter: blur(calc(13 * min(100cqw / var(--width), 100cqh / var(--height))));
   }
   /* Each key is a dark cap with light around it. */
   .keyboard {

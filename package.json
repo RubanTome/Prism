@@ -6,7 +6,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:card": "vite --config vite.card.config.ts",
     "build": "vite build",
+    "build:card": "vite build --config vite.card.config.ts",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "tauri": "tauri"
   },

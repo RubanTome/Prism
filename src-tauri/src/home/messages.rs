@@ -2,6 +2,7 @@
 //!
 //! Lights use the JSON schema of the MQTT integration:
 //! https://www.home-assistant.io/integrations/light.mqtt/#json-schema
+//! The attributes are for the dashboard card in src/card.
 
 use prism_core::{DeviceInfo, Effect, Lighting, LightingState, Rgb, Source};
 use serde::Deserialize;
@@ -116,6 +117,7 @@ impl Identity {
                 "name": name,
                 "schema": "json",
                 "state_topic": self.topic(&entity, "state"),
+                "json_attributes_topic": self.topic(&entity, "attributes"),
                 "supported_color_modes": ["rgb"],
                 "brightness": true,
                 "effect": true,
@@ -127,6 +129,14 @@ impl Identity {
             self.announce(&mut messages, "light", &entity, config);
             let light = self.light_state(on, lighting, state);
             messages.insert(self.topic(&entity, "state"), light.to_string());
+            let device = devices.iter().find(|device| slug(&device.id) == entity);
+            let details = json!({ "prism": {
+                "kind": device.map(|device| device.kind),
+                "leds": device.map(|device| state.led_count(device)),
+                "synced": device.map(|device| !state.overrides.contains_key(&device.id)),
+                "lighting": lighting,
+            }});
+            messages.insert(self.topic(&entity, "attributes"), details.to_string());
         }
 
         let config = json!({
@@ -426,6 +436,23 @@ mod tests {
         // The English name works on a French PC.
         let state = after(&start, "all", r#"{"state":"ON","effect":"Comet"}"#);
         assert_eq!(state.shared.effect, Effect::Comet);
+    }
+
+    #[test]
+    fn tells_the_card_what_home_assistant_cannot_show() {
+        let id = devices()[0].id.clone();
+        let mut state = LightingState::default();
+        state.shared.palette = vec![Rgb::new(1, 2, 3)];
+        state.overrides.insert(id.clone(), Lighting::default());
+        let messages = identity().messages(&state, &devices());
+        let details = |entity: &str| -> Value {
+            let message = &messages[&format!("prism/test/{entity}/attributes")];
+            serde_json::from_str::<Value>(message).unwrap()["prism"].clone()
+        };
+        assert_eq!(details("all")["lighting"]["palette"], json!([[1, 2, 3]]));
+        assert_eq!(details(&id)["kind"], "motherboard");
+        assert_eq!(details(&id)["synced"], false);
+        assert_eq!(details("demo-gpu")["synced"], true);
     }
 
     #[test]

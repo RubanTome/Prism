@@ -48,7 +48,13 @@
   {#if view === "lights"}
     <UpdateNotice />
     <main>
-      <Rig />
+      <Rig
+        devices={prism.devices}
+        frame={prism.frame}
+        selected={prism.selected}
+        label={(device) => prism.label(device)}
+        onselect={(id) => (prism.selected = id)}
+      />
       <div class="targets glass" {@attach glass({ bezel: 16, strength: 30, blur: 3 })}>
         <button class={{ active: !prism.selected }} aria-pressed={!prism.selected} onclick={() => (prism.selected = null)}>{t.everything}</button>
         {#each prism.devices as device (device.id)}
