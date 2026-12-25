@@ -1,6 +1,11 @@
 //! Simulated devices, used while no supported hardware is present.
 
-use crate::{drivers::Detection, Device, DeviceError, DeviceInfo, DeviceKind, Provider, Rgb, Zone};
+use crate::{
+    drivers::Detection,
+    screen::{Content, Pace, Picture, Reading, Readings, ScreenInfo, ScreenState},
+    Device, DeviceError, DeviceInfo, DeviceKind, Provider, Rgb, Screen, Zone,
+};
+use std::time::Duration;
 
 pub struct DemoProvider;
 
@@ -14,6 +19,100 @@ impl Device for DemoDevice {
     fn apply(&mut self, _colors: &[Rgb]) -> Result<(), DeviceError> {
         Ok(())
     }
+}
+
+/// Pretends to be a screen, with the speed of a real one.
+struct DemoScreen {
+    info: ScreenInfo,
+    fed: u32,
+}
+
+impl Screen for DemoScreen {
+    fn info(&self) -> &ScreenInfo {
+        &self.info
+    }
+
+    fn show(&mut self, _: &ScreenState, _: bool) -> Result<(), DeviceError> {
+        Ok(())
+    }
+
+    fn upload(&mut self, picture: &Picture, pace: &Pace) -> Result<(), DeviceError> {
+        let steps = 50 * picture.frames.len();
+        for step in 1..=steps {
+            pace.wait(Duration::from_millis(100))?;
+            (pace.progress)(step as f32 / steps as f32);
+        }
+        Ok(())
+    }
+
+    fn wants_readings(&self) -> bool {
+        true
+    }
+
+    fn feed(&mut self) -> Result<Readings, DeviceError> {
+        self.fed += 1;
+        let some = |low: u32, step: u32| low + (self.fed * step) % 40;
+        Ok(Readings::from([
+            (Reading::Temperature, some(48, 1)),
+            (Reading::Clock, some(1800, 7)),
+            (Reading::Usage, some(50, 3)),
+            (Reading::Fan, some(1200, 9)),
+            (Reading::Pump, some(2400, 9)),
+            (Reading::MemoryClock, 9500),
+            (Reading::MemoryUsage, some(30, 1)),
+            (Reading::Power, some(180, 5)),
+        ]))
+    }
+}
+
+fn screens() -> Vec<Box<dyn Screen>> {
+    use Reading::*;
+    let gpu = vec![
+        Temperature,
+        Clock,
+        Usage,
+        Fan,
+        MemoryClock,
+        MemoryUsage,
+        Power,
+    ];
+    let every = [
+        Content::Readings,
+        Content::Picture,
+        Content::Mascot,
+        Content::Cycle,
+    ];
+    let card = ScreenInfo {
+        id: "demo-gpu".into(),
+        width: 320,
+        height: 170,
+        round: false,
+        looks: vec![gpu; 3],
+        tinted: false,
+        contents: every.into(),
+        can_turn_off: true,
+        max_frames: 60,
+        turns: vec![0, 2],
+        bytes_per_second: 7_000,
+        seconds_before: 16,
+    };
+    let cooler = ScreenInfo {
+        id: "demo-cooler".into(),
+        width: 320,
+        height: 320,
+        round: true,
+        looks: vec![vec![Name], vec![Name], vec![Name], vec![Fan, Pump, Name]],
+        tinted: true,
+        contents: every[..2].into(),
+        can_turn_off: false,
+        max_frames: 1,
+        turns: vec![0, 1, 2, 3],
+        bytes_per_second: 4_096,
+        seconds_before: 0,
+    };
+    [card, cooler]
+        .map(|info| Box::new(DemoScreen { info, fed: 0 }) as Box<dyn Screen>)
+        .into()
 }
 
 impl Provider for DemoProvider {
@@ -47,6 +146,7 @@ impl Provider for DemoProvider {
             .collect();
         Ok(Detection {
             devices,
+            screens: screens(),
             notes: Vec::new(),
         })
     }

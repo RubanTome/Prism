@@ -2,14 +2,21 @@
 //!
 //! The commands are those Gigabyte's own software uses for live colours,
 //! cross-checked with the frames shared in liquidctl issue 167. The whole
-//! cooler shows one colour. Pump, fan and screen commands are never sent.
+//! cooler shows one colour. Pump and fan commands are never sent.
+//!
+//! Its screen is in `aorus_cooler_lcd`.
 
 use super::{
+    aorus_cooler_lcd::Lcd,
     hid::{self, Hid, Target},
     Detection,
 };
 use crate::{Device, DeviceError, DeviceInfo, DeviceKind, Provider, Rgb, Zone};
-use std::{thread::sleep, time::Duration};
+use std::{
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    thread::sleep,
+    time::Duration,
+};
 
 const TARGET: Target = Target {
     vendor: 0x1044,
@@ -22,7 +29,7 @@ const TARGET: Target = Target {
 const ZONES: [u8; 2] = [0, 1];
 const MODE: u8 = 0xC9;
 const COLOR: u8 = 0xCD;
-const APPLY: u8 = 0xB6;
+pub(super) const APPLY: u8 = 0xB6;
 const STATIC: u8 = 1;
 const FULL_BRIGHTNESS: u8 = 0x64;
 const NORMAL_SPEED: u8 = 0x0A;
@@ -40,7 +47,11 @@ impl Provider for AorusCooler {
             match opened {
                 Ok(hid) => {
                     found.notes.push(format!("{product:04X} ready"));
-                    found.devices.push(Box::new(Cooler::new(hid)));
+                    let link = Link::new(hid);
+                    let cooler = Cooler::new(link.clone());
+                    let screen = Lcd::new(link, &cooler.info.id);
+                    found.screens.push(Box::new(screen));
+                    found.devices.push(Box::new(cooler));
                 }
                 Err(e) => found.notes.push(format!("{product:04X}: {e}")),
             }
@@ -49,15 +60,49 @@ impl Provider for AorusCooler {
     }
 }
 
+/// The cooler, shared by its lights and its screen.
+#[derive(Clone)]
+pub(super) struct Link(Arc<Mutex<Box<dyn Hid>>>);
+
+impl Link {
+    pub fn new(hid: Box<dyn Hid>) -> Self {
+        Self(Arc::new(Mutex::new(hid)))
+    }
+
+    /// Held for commands that must follow each other.
+    pub fn open(&self) -> Session<'_> {
+        Session(self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+pub(super) struct Session<'a>(MutexGuard<'a, Box<dyn Hid>>);
+
+impl Session<'_> {
+    /// Sends a command of up to eight bytes.
+    pub fn send(&self, bytes: &[u8]) -> Result<(), DeviceError> {
+        // Report id 0, then eight bytes.
+        let mut report = [0; 9];
+        report[1..=bytes.len()].copy_from_slice(bytes);
+        self.0.feature(&report)
+    }
+
+    /// Sends 64 bytes of a picture.
+    pub fn data(&self, bytes: &[u8]) -> Result<(), DeviceError> {
+        let mut report = [0; 65];
+        report[1..=bytes.len()].copy_from_slice(bytes);
+        self.0.write(&report)
+    }
+}
+
 struct Cooler {
     info: DeviceInfo,
-    hid: Box<dyn Hid>,
+    link: Link,
     /// Whether the cooler is known to listen to live colours.
     ready: bool,
 }
 
 impl Cooler {
-    fn new(hid: Box<dyn Hid>) -> Self {
+    fn new(link: Link) -> Self {
         Self {
             info: DeviceInfo {
                 id: "aorus-cooler-7a46".into(),
@@ -70,34 +115,28 @@ impl Cooler {
                 max_leds: None,
                 simulated: false,
             },
-            hid,
+            link,
             ready: false,
         }
     }
 
-    fn send(&self, bytes: &[u8]) -> Result<(), DeviceError> {
-        // Report id 0, then eight bytes.
-        let mut report = [0; 9];
-        report[1..=bytes.len()].copy_from_slice(bytes);
-        self.hid.feature(&report)
-    }
-
-    fn color(&self, c: Rgb) -> Result<(), DeviceError> {
-        self.send(&[COLOR, c.r, c.g, c.b])
-    }
-
     /// Switches every zone to a steady colour, with the pauses the vendor uses.
     fn prepare(&self, color: Rgb) -> Result<(), DeviceError> {
+        let cooler = self.link.open();
         for zone in ZONES {
-            self.send(&[MODE, STATIC, FULL_BRIGHTNESS, NORMAL_SPEED, 0, zone])?;
+            cooler.send(&[MODE, STATIC, FULL_BRIGHTNESS, NORMAL_SPEED, 0, zone])?;
             sleep(Duration::from_millis(10));
-            self.color(color)?;
+            cooler.send(&live(color))?;
             sleep(Duration::from_millis(5));
-            self.send(&[APPLY])?;
+            cooler.send(&[APPLY])?;
             sleep(Duration::from_millis(60));
         }
         Ok(())
     }
+}
+
+fn live(c: Rgb) -> [u8; 4] {
+    [COLOR, c.r, c.g, c.b]
 }
 
 impl Device for Cooler {
@@ -113,7 +152,7 @@ impl Device for Cooler {
         let color = colors.first().copied().unwrap_or_default();
         // Forgotten until the write succeeds: after an error, start over.
         if std::mem::take(&mut self.ready) {
-            self.color(color)?;
+            self.link.open().send(&live(color))?;
         } else {
             self.prepare(color)?;
         }
@@ -130,7 +169,7 @@ mod tests {
     #[test]
     fn both_zones_are_prepared_once_then_only_the_color_is_sent() {
         let hid = FakeHid::new(|_| None);
-        let mut cooler = Cooler::new(Box::new(hid.clone()));
+        let mut cooler = Cooler::new(Link::new(Box::new(hid.clone())));
         cooler.apply(&[Rgb::new(1, 2, 3)]).unwrap();
         assert_eq!(
             hid.take(),

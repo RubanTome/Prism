@@ -16,6 +16,7 @@ type Initialize = unsafe extern "C" fn() -> i32;
 type EnumGpus = unsafe extern "C" fn(*mut Handle, *mut i32) -> i32;
 type PciIds = unsafe extern "C" fn(Handle, *mut u32, *mut u32, *mut u32, *mut u32) -> i32;
 type Transfer = unsafe extern "C" fn(Handle, *mut I2cInfo, *mut u32) -> i32;
+type Tach = unsafe extern "C" fn(Handle, *mut u32) -> i32;
 
 /// NV_I2C_INFO_V3
 #[repr(C)]
@@ -36,6 +37,9 @@ struct I2cInfo {
 }
 
 const VERSION: u32 = (3 << 16) | size_of::<I2cInfo>() as u32;
+/// Values of NV_I2C_SPEED. Screens lose bytes when the bus runs faster.
+const USUAL_SPEED: u32 = 0;
+const SLOW_100_KHZ: u32 = 4;
 /// The port lighting controllers are wired to.
 const LIGHTING_PORT: u8 = 1;
 
@@ -48,6 +52,7 @@ pub struct Gpu {
     handle: Handle,
     read: Transfer,
     write: Transfer,
+    tach: Option<Tach>,
     pub vendor: u16,
     pub device: u16,
     pub subsystem_vendor: u16,
@@ -81,6 +86,7 @@ pub fn gpus() -> Result<Vec<Gpu>, DeviceError> {
         let pci_ids: PciIds = transmute(find(0x2DDF_B66E)?);
         let write: Transfer = transmute(find(0x283A_C65A)?);
         let read: Transfer = transmute(find(0x4D7B_0709)?);
+        let tach: Option<Tach> = find(0x5F60_8315).ok().map(|f| transmute(f));
 
         check(initialize())?;
         let mut handles = [null_mut(); 64];
@@ -101,6 +107,7 @@ pub fn gpus() -> Result<Vec<Gpu>, DeviceError> {
                 handle,
                 read,
                 write,
+                tach,
                 vendor: device as u16,
                 device: (device >> 16) as u16,
                 subsystem_vendor: subsystem as u16,
@@ -121,14 +128,46 @@ fn check(status: i32) -> Result<(), DeviceError> {
 
 impl Gpu {
     pub fn write(&self, address: u8, data: &[u8]) -> Result<(), DeviceError> {
-        self.transfer(self.write, address, &mut data.to_vec())
+        insist(|| self.transfer(self.write, address, &mut data.to_vec(), USUAL_SPEED))
     }
 
     pub fn read(&self, address: u8, data: &mut [u8]) -> Result<(), DeviceError> {
-        self.transfer(self.read, address, data)
+        insist(|| self.transfer(self.read, address, data, USUAL_SPEED))
     }
 
-    fn transfer(&self, call: Transfer, address: u8, data: &mut [u8]) -> Result<(), DeviceError> {
+    /// Tries only once: what listens must first forget what it got.
+    pub fn write_slowly(&self, address: u8, data: &[u8]) -> Result<(), DeviceError> {
+        self.transfer(self.write, address, &mut data.to_vec(), SLOW_100_KHZ)
+    }
+
+    pub fn read_slowly(&self, address: u8, data: &mut [u8]) -> Result<(), DeviceError> {
+        self.transfer(self.read, address, data, SLOW_100_KHZ)
+    }
+
+    /// Both halves of the PCI ids, the vendor in the low one.
+    pub fn device_id(&self) -> u32 {
+        u32::from(self.device) << 16 | u32::from(self.vendor)
+    }
+
+    pub fn subsystem_id(&self) -> u32 {
+        u32::from(self.subsystem_device) << 16 | u32::from(self.subsystem_vendor)
+    }
+
+    /// In turns per minute, when the card tells it.
+    pub fn fan_speed(&self) -> Option<u32> {
+        let mut speed = 0;
+        // SAFETY: the signature matches NvAPI_GPU_GetTachReading.
+        check(unsafe { self.tach?(self.handle, &mut speed) }).ok()?;
+        Some(speed)
+    }
+
+    fn transfer(
+        &self,
+        call: Transfer,
+        address: u8,
+        data: &mut [u8],
+        speed_khz: u32,
+    ) -> Result<(), DeviceError> {
         let mut info = I2cInfo {
             version: VERSION,
             display_mask: 0,
@@ -139,15 +178,13 @@ impl Gpu {
             data: data.as_mut_ptr(),
             size: data.len() as u32,
             speed: 0xFFFF,
-            speed_khz: 0,
+            speed_khz,
             port: LIGHTING_PORT,
             is_port_set: 1,
         };
         let mut unknown = 0;
-        insist(|| {
-            // SAFETY: `info` points to `data`, which outlives the call.
-            check(unsafe { call(self.handle, &mut info, &mut unknown) })
-        })
+        // SAFETY: `info` points to `data`, which outlives the call.
+        check(unsafe { call(self.handle, &mut info, &mut unknown) })
     }
 }
 

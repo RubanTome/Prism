@@ -9,6 +9,7 @@ authors.workspace = true
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -27,6 +28,3 @@ windows = { version = "0.62", features = [
     "Win32_System_Variant",
     "Win32_UI_Shell",
 ] }
-
-[dev-dependencies]
-serde_json.workspace = true

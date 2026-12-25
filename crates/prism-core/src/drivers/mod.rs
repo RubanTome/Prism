@@ -1,10 +1,12 @@
 //! Drivers for real hardware.
 //!
 //! Each driver only opens hardware whose ids match exactly, and never writes
-//! to the permanent memory of a device: a restart brings back its own lighting.
+//! lighting to the permanent memory of a device: a restart brings back its own.
+//! Only the pictures of screens are stored, when the user sends one.
 
 pub mod alienware;
 pub mod aorus_cooler;
+mod aorus_cooler_lcd;
 pub mod aura;
 pub mod corsair_ram;
 pub mod ducky;
@@ -15,14 +17,19 @@ pub mod steelseries;
 #[cfg(windows)]
 pub mod gigabyte_gpu;
 #[cfg(windows)]
+mod gigabyte_lcd;
+#[cfg(windows)]
 mod nvapi;
+#[cfg(windows)]
+mod nvml;
 
-use crate::{Device, Provider};
+use crate::{Device, Provider, Screen};
 
 /// What a search for hardware found.
 #[derive(Default)]
 pub struct Detection {
     pub devices: Vec<Box<dyn Device>>,
+    pub screens: Vec<Box<dyn Screen>>,
     /// What happened, in English, for the hardware report. No serial numbers.
     pub notes: Vec<String>,
 }
@@ -50,6 +57,7 @@ pub fn detect() -> Detection {
                 all.notes
                     .extend(found.notes.into_iter().map(|n| format!("{name}: {n}")));
                 all.devices.extend(found.devices);
+                all.screens.extend(found.screens);
             }
             Err(e) => all.notes.push(format!("{name}: {e}")),
         }
