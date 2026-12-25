@@ -22,6 +22,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
       - run: npm run tauri build
+      - run: npm run build:card
       # After the build, so that no build script ever sees the key.
       - name: Sign the installer for the updates
         shell: bash
@@ -38,4 +39,4 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" target/release/bundle/nsis/*-setup.exe target/release/bundle/nsis/latest.json --verify-tag --draft --generate-notes --title "Prism $GITHUB_REF_NAME"
+        run: gh release create "$GITHUB_REF_NAME" target/release/bundle/nsis/*-setup.exe target/release/bundle/nsis/latest.json dist-card/prism-card.js --verify-tag --draft --generate-notes --title "Prism $GITHUB_REF_NAME"

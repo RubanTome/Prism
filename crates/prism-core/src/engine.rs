@@ -121,7 +121,7 @@ impl LightingState {
     }
 
     /// LEDs to light on a device.
-    fn led_count(&self, info: &DeviceInfo) -> usize {
+    pub fn led_count(&self, info: &DeviceInfo) -> usize {
         let chosen = info
             .max_leds
             .and_then(|max| Some((*self.led_counts.get(&info.id)?).clamp(1, max)));

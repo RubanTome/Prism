@@ -37,6 +37,23 @@ there is nothing to install in Home Assistant besides its MQTT integration.
 You get one light for everything and one per device, with colors, brightness, effects and your saved modes, plus the
 effect speed and a button that syncs all devices. The lights show as unavailable while the PC is off.
 
+### Dashboard card
+
+The Prism card draws the PC with its colors, and changes one device or all of them. Home Assistant does not know the
+color of each LED, so the card plays the effects by itself.
+
+1. Take `prism-card.js` from the [latest release](https://github.com/RubanTome/Prism/releases/latest), or build it with
+   `npm run build:card`.
+2. Copy it to the `www` folder next to `configuration.yaml`. If you had to create this folder, restart Home Assistant.
+3. Under Settings > Dashboards, open the menu, then Resources, and add `/local/prism-card.js` as a JavaScript module.
+4. Reload the page, edit a dashboard, and add the Prism card. In YAML: `type: custom:prism-card`.
+
+After replacing the file, add `?v=2` to the address of the resource so that browsers load the new one.
+
+`npm run dev:card` shows the card with a pretend Home Assistant at `http://localhost:1421/card.html`.
+
+### Security
+
 Prism connects without TLS: keep the broker on your home network, and use the remote access of Home Assistant from
 outside. Windows encrypts the saved password.
 
