@@ -1,8 +1,7 @@
 <script lang="ts">
-  import { css } from "./color";
-  import Pc from "./Pc.svelte";
-  import type { Part } from "./pc/pc";
-  import type { DeviceInfo, DeviceKind, Frame, Rgb } from "./types";
+  import { t } from "./i18n";
+  import { home, inSight, lowest, outline, place, SceneRenderer, type Area, type ModelId, type View } from "./scene/scene";
+  import type { DeviceInfo, DeviceKind, Frame } from "./types";
 
   interface Props {
     devices: DeviceInfo[];
@@ -11,277 +10,458 @@
     selected: string | null;
     label: (device: DeviceInfo) => string;
     onselect: (id: string | null) => void;
-    /** Lets the wheel zoom on the PC. */
+    /** Lets the wheel zoom. Not wanted in a page that scrolls. */
     wheel?: boolean;
   }
-  const { devices: all, frame, selected, label, onselect, wheel = false }: Props = $props();
+  const { devices, frame, selected, label, onselect, wheel = false }: Props = $props();
 
-  const range = (n: number) => Array.from({ length: n }, (_, i) => i);
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const limit = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
-  // Fixed drawing slots around the 3D PC. Colours are sampled, so any LED count fits.
-  interface Shape {
-    kind: DeviceKind;
-    width: number;
-    paths: string[];
-    hit: string;
-    /** Where each path sits along the LEDs, from 0 to 1. Evenly spread by default. */
-    at?: number[];
-  }
-  const mousepad: Shape = {
-    kind: "mousepad",
-    width: 5,
-    paths: ["M508 750 H636 a14 14 0 0 0 14 -14 V682", "M650 682 V628 a14 14 0 0 0 -14 -14 H508"],
-    hit: "M494 610h160v144H494Z",
-  };
-  // Seen from the front: the lights are on its back and shine around it.
-  const monitor: Shape = {
-    kind: "monitor",
-    width: 10,
-    paths: [
-      ...range(3).map((i) => `M${700 + i * 82} 302 h82`),
-      "M946 302 a14 14 0 0 1 14 14 V452 a14 14 0 0 1 -14 14",
-      ...range(3).map((i) => `M${946 - i * 82} 466 h-82`),
-      "M700 466 a14 14 0 0 1 -14 -14 V316 a14 14 0 0 1 14 -14",
-    ],
-    hit: "M680 296h286v176H680Z",
-  };
-  const SCREEN = { x: 693, y: 309, width: 260, height: 146 };
+  // ---- What is drawn, and where ----
 
-  // Key widths of an ANSI keyboard, in key units; negative numbers are gaps.
-  const main = [
-    [1, -1, 1, 1, 1, 1, -0.5, 1, 1, 1, 1, -0.5, 1, 1, 1, 1],
-    [...Array<number>(13).fill(1), 2],
-    [1.5, ...Array<number>(12).fill(1), 1.5],
-    [1.75, ...Array<number>(11).fill(1), 2.25],
-    [2.25, ...Array<number>(10).fill(1), 2.75],
-    [1.25, 1.25, 1.25, 6.25, 1.25, 1.25, 1.25, 1.25],
-  ];
-  const navigation = [[1, 1, 1], [1, 1, 1], [1, 1, 1], [], [-1, 1], [1, 1, 1]];
-  const numpad = [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1], [2, 1, 1]];
-  const UNIT = 18.5;
-  const KEYS_RIGHT = 468;
-
-  /** The keyboard, with a numpad when it has enough LEDs. They are numbered by columns of six. */
-  function keyboard(leds: number): Shape {
-    const full = leds >= 120;
-    const units = full ? 22.5 : 18.25;
-    const columns = full ? 22 : 18;
-    const left = KEYS_RIGHT - units * UNIT;
-    const paths: string[] = [];
-    const at: number[] = [];
-    main.forEach((_, row) => {
-      const y = 624 + (row + (row ? 0.25 : 0)) * UNIT;
-      for (const [start, keys] of [[0, main[row]], [15.25, navigation[row]], ...(full ? [[18.5, numpad[row]] as const] : [])] as const) {
-        let x = start;
-        for (const key of keys) {
-          const size = Math.abs(key);
-          if (key > 0) {
-            const w = size * UNIT - 9;
-            paths.push(`M${(left + x * UNIT + 4.5).toFixed(1)} ${y + 2} h${w} a2.5 2.5 0 0 1 2.5 2.5 v9 a2.5 2.5 0 0 1 -2.5 2.5 h${-w} a2.5 2.5 0 0 1 -2.5 -2.5 v-9 a2.5 2.5 0 0 1 2.5 -2.5Z`);
-            const column = Math.min(columns - 1, Math.floor(((x + size / 2) / units) * columns));
-            at.push((column * 6 + row + 0.5) / (columns * 6));
-          }
-          x += size;
-        }
-      }
-    });
-    const x = left - 10;
-    return { kind: "keyboard", width: 2, paths, at, hit: `M${x} 610H478V754H${x}Z` };
-  }
-
-  // Rebuilt only when the number of LEDs changes, not with every frame.
-  const keyLeds = $derived(all.find((d) => d.kind === "keyboard")?.zones.reduce((sum, z) => sum + z.leds, 0) ?? 0);
-  const keys = $derived(keyboard(keyLeds));
-  const board = $derived(KEYS_RIGHT + 10 - parseFloat(keys.hit.slice(1)));
-
-  const has = (kind: DeviceKind) => all.some((d) => d.kind === kind);
-  const desk = $derived(has("keyboard") || has("mousepad"));
-  const height = $derived(desk ? 776 : 590);
-  const width = $derived(has("monitor") ? 960 : 650);
-  /** Centres what lies on the desk between the PC and the monitor. */
-  const shift = $derived(has("monitor") ? 110 : 0);
-
-  const pick = (colors: Rgb[], at: number) => css(colors[Math.floor(at * colors.length)]);
+  const has = (kind: DeviceKind) => devices.some((d) => d.kind === kind);
+  /** The device drawn for a kind: the selected one when there are several. */
+  const shownDevice = (kind: DeviceKind) => devices.find((d) => d.kind === kind && d.id === selected) ?? devices.find((d) => d.kind === kind);
+  const colors = (kind: DeviceKind) => frame[shownDevice(kind)?.id ?? ""] ?? [];
 
   const FANS = 3;
-  /** The device drawn for a kind: the selected one when there are several. */
-  const shown = (kind: DeviceKind) => all.find((d) => d.kind === kind && d.id === selected) ?? all.find((d) => d.kind === kind);
-
-  // Lights of the 3D PC, in the order of its rows: each ARGB header gets some of the fans.
+  // Lights in the order of the rows of the scene: each ARGB header gets some of the fans.
   const rows = $derived.by(() => {
-    const single = (["motherboard", "cooler", "memory", "gpu"] as const).map((kind) => frame[shown(kind)?.id ?? ""] ?? []);
-    const headers = all.filter((d) => d.kind === "case");
-    const fans = range(FANS).map((i) => {
-      const colors = frame[headers[i % headers.length]?.id] ?? [];
-      const at = (part: number) => Math.floor((part / FANS) * colors.length);
-      return headers.length > 1 || colors.length < FANS ? colors : colors.slice(at(i), at(i + 1));
+    const headers = devices.filter((d) => d.kind === "case");
+    const fans = Array.from({ length: FANS }, (_, i) => {
+      const all = frame[headers[i % headers.length]?.id] ?? [];
+      const at = (part: number) => Math.floor((part / FANS) * all.length);
+      return headers.length > 1 || all.length < FANS ? all : all.slice(at(i), at(i + 1));
     });
-    return [...single, ...fans];
+    return [...(["motherboard", "cooler", "memory", "gpu"] as const).map(colors), ...fans, ...(["keyboard", "mousepad", "monitor"] as const).map(colors)];
   });
-  const parts = $derived(
-    (["motherboard", "cooler", "memory", "gpu", "case"] satisfies Part[]).flatMap((part) => {
-      const device = shown(part);
-      return device ? [{ part, id: device.id, label: label(device) }] : [];
+
+  // A keyboard has a numpad when it has enough LEDs.
+  const keys = $derived(shownDevice("keyboard")?.zones.reduce((sum, z) => sum + z.leds, 0) ?? 0);
+  const width = $derived(has("monitor") ? 960 : 650);
+  const height = $derived(has("keyboard") || has("mousepad") ? 776 : 590);
+
+  /** Every object has an area of its own, so none can hide another. */
+  const areas = $derived.by(() => {
+    const list: { id: ModelId; area: Area }[] = [{ id: "pc", area: [12, 12, has("monitor") ? 566 : 626, 560] }];
+    if (has("monitor")) list.push({ id: "monitor", area: [600, 210, 348, 356] });
+    const desk: [ModelId, number][] = [];
+    if (has("keyboard")) desk.push([keys >= 120 ? "keyboardFull" : "keyboard", width > 800 ? 440 : 376]);
+    if (has("mousepad")) desk.push(["mousepad", width > 800 ? 260 : 230]);
+    let left = (width - desk.reduce((sum, [, wide]) => sum + wide, 0) - 20 * (desk.length - 1)) / 2;
+    for (const [id, wide] of desk) {
+      list.push({ id, area: [left, 592, wide, 172] });
+      left += wide + 20;
+    }
+    return list;
+  });
+
+  // ---- How it is seen ----
+
+  const FIRST = { turn: 1.1, tilt: 0.25 };
+  const ids: ModelId[] = ["pc", "monitor", "keyboard", "keyboardFull", "mousepad"];
+  let views = $state.raw(
+    Object.fromEntries(ids.map((id) => [id, still ? home(id) : { ...home(id), turn: home(id).turn + FIRST.turn, tilt: home(id).tilt + FIRST.tilt }])) as Record<ModelId, View>,
+  );
+  /** Zoomed this much, an object is alone in the middle. */
+  const ALONE = 1.4;
+  /** The object that is looked at from close: the others fade away. */
+  const near = $derived(areas.find(({ id }) => views[id].zoom > 1)?.id ?? null);
+  const alone = $derived(near ? limit((views[near].zoom - 1) / (ALONE - 1), 0, 1) : 0);
+  let last = $state<ModelId>("pc");
+
+  const placed = $derived(
+    areas
+      .map(({ id, area }) => {
+        const view = views[id];
+        const part = id === near ? alone : 0;
+        const all: Area = [16, 16, width - 32, height - 32];
+        const at = place(id, view, area.map((v, i) => v + (all[i] - v) * part) as Area);
+        const closer = Math.max(1, view.zoom / ALONE);
+        // Closer around the middle of the drawing
+        const about = (v: number, middle: number) => middle + (v - middle) * closer;
+        return {
+          id,
+          view,
+          at: { x: about(at.x, width / 2), y: about(at.y, height / 2), size: at.size * closer },
+          fade: near && id !== near ? 1 - alone : 1,
+        };
+      })
+      .sort((a, b) => Number(a.id === near) - Number(b.id === near)),
+  );
+  const far = (id: ModelId) => {
+    const [a, b] = [views[id], home(id)];
+    return Math.abs(a.turn - b.turn) + Math.abs(a.tilt - b.tilt) + Math.abs(a.zoom - 1);
+  };
+  const moved = $derived(areas.some(({ id }) => far(id) > 0.02));
+
+  const PARTS: DeviceKind[] = ["motherboard", "cooler", "memory", "gpu", "case"];
+  // The nearest part last, so that it is the one that gets the click.
+  const hits = $derived(
+    placed.flatMap(({ id, view, at, fade }) => {
+      const kinds: [DeviceKind, string][] = id === "pc" ? PARTS.map((k) => [k, k]) : [[id === "keyboardFull" ? "keyboard" : (id as DeviceKind), id]];
+      return kinds
+        .flatMap(([kind, part]) => {
+          const device = shownDevice(kind);
+          return device ? [{ kind, device, open: fade > 0.5 && (id !== "pc" || inSight(view)), fade, ...outline(id, part, view, at) }] : [];
+        })
+        .sort((a, b) => b.far - a.far);
     }),
   );
 
-  const drawn = $derived(
-    [keys, mousepad, monitor].flatMap((shape) => {
-      const device = shown(shape.kind);
-      if (!device) return [];
-      return [
-        {
-          ...shape,
-          device,
-          shift: shape.kind === "keyboard" || shape.kind === "mousepad" ? shift : 0,
-          lights: shape.paths.map((d, i) => ({ d, color: pick(frame[device.id] ?? [], shape.at?.[i] ?? i / shape.paths.length) })),
-        },
-      ];
-    }),
-  );
-  const screen = $derived(drawn.find((d) => d.kind === "monitor")?.lights ?? []);
+  function move(id: ModelId, next: Partial<View>) {
+    const { turn, tilt, zoom } = { ...views[id], ...next };
+    views = { ...views, [id]: { turn, tilt: limit(tilt, lowest(id), 1.4), zoom: limit(zoom, 1, 3) } };
+  }
 
-  // The glow is drawn small and stretched: it is a blur, so nothing is lost.
-  const GLOW = 0.3;
-  let glow: HTMLCanvasElement;
-  const traced = new Map<string, Path2D>();
+  let motion = 0;
+  const stop = () => cancelAnimationFrame(motion);
+  /** Runs `step` with the seconds since the last picture, until it returns false. */
+  function animate(step: (seconds: number) => boolean) {
+    stop();
+    let last = performance.now();
+    const next = (now: number) => {
+      const seconds = Math.min(0.05, Math.max(0, now - last) / 1000);
+      last = now;
+      if (step(seconds)) motion = requestAnimationFrame(next);
+    };
+    motion = requestAnimationFrame(next);
+  }
+
+  /** Moves some objects softly to a view, all at once. */
+  function glide(to: Partial<Record<ModelId, View>>) {
+    const full = Math.PI * 2;
+    const list = Object.entries(to) as [ModelId, View][];
+    for (const [id, view] of list) {
+      if (still) move(id, view);
+      // The short way round
+      else move(id, { turn: view.turn + ((((views[id].turn - view.turn + Math.PI) % full) + full) % full) - Math.PI });
+    }
+    if (still) return stop();
+    animate((seconds) => {
+      const part = 1 - Math.exp(-seconds * 5);
+      let left = 0;
+      for (const [id, goal] of list) {
+        const { turn, tilt, zoom } = views[id];
+        const gap = Math.abs(goal.turn - turn) + Math.abs(goal.tilt - tilt) + Math.abs(goal.zoom - zoom);
+        left = Math.max(left, gap);
+        if (gap < 0.003) move(id, goal);
+        else move(id, { turn: turn + (goal.turn - turn) * part, tilt: tilt + (goal.tilt - tilt) * part, zoom: zoom + (goal.zoom - zoom) * part });
+      }
+      return left >= 0.003;
+    });
+  }
+  const goHome = () => glide(Object.fromEntries(areas.map(({ id }) => [id, home(id)])));
+
+  // ---- Mouse, fingers and keys ----
+
+  let stage: HTMLElement;
+  let wide = $state(0);
+  let tall = $state(0);
+  const scale = $derived(Math.min(wide / width, tall / height));
+
+  /** The object under the pointer: the only one left, or the one whose area is nearest. */
+  function under(e: MouseEvent): ModelId {
+    if (near && alone > 0.5) return near;
+    const { left, top } = stage.getBoundingClientRect();
+    const x = (e.clientX - left - (wide - width * scale) / 2) / scale;
+    const y = (e.clientY - top - (tall - height * scale) / 2) / scale;
+    const gap = ([l, t, w, h]: Area) => Math.hypot(Math.max(l - x, 0, x - l - w), Math.max(t - y, 0, y - t - h));
+    return areas.reduce((best, one) => (gap(one.area) < gap(best.area) ? one : best)).id;
+  }
+
+  /** Only one object at a time can be close. */
+  function zoom(id: ModelId, to: number) {
+    move(near && near !== id ? near : id, { zoom: to });
+  }
+
+  // Dragging turns an object, and two fingers zoom.
+  const fingers = new Map<number, { x: number; y: number }>();
+  let travelled = 0;
+  let grabbed = $state(false);
+  let speed = { turn: 0, tilt: 0, at: 0 };
+  const spread = () => {
+    const [a, b] = [...fingers.values()];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+
+  function down(e: PointerEvent) {
+    if (e.button) return;
+    stop();
+    if (!fingers.size) {
+      travelled = 0;
+      last = under(e);
+    }
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    speed = { turn: 0, tilt: 0, at: 0 };
+  }
+
+  function drag(e: PointerEvent) {
+    const from = fingers.get(e.pointerId);
+    if (!from) return;
+    const to = { x: e.clientX, y: e.clientY };
+    if (fingers.size > 1) {
+      const before = spread();
+      fingers.set(e.pointerId, to);
+      travelled = 99;
+      if (before > 0) zoom(last, (views[last].zoom * spread()) / before);
+      return;
+    }
+    fingers.set(e.pointerId, to);
+    const [dx, dy] = [to.x - from.x, to.y - from.y];
+    travelled += Math.abs(dx) + Math.abs(dy);
+    if (travelled < 5) return;
+    // Captured only now, or a simple click would never reach the part under it.
+    if (!grabbed) (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    grabbed = true;
+    const seconds = Math.max(0.004, (e.timeStamp - speed.at) / 1000);
+    speed = { turn: (-dx * 0.0075) / seconds, tilt: (dy * 0.006) / seconds, at: e.timeStamp };
+    move(last, { turn: views[last].turn - dx * 0.0075, tilt: views[last].tilt + dy * 0.006 });
+  }
+
+  function up(e: PointerEvent) {
+    if (!fingers.delete(e.pointerId) || fingers.size) return;
+    grabbed = false;
+    if (still || !speed.at || e.type === "pointercancel" || e.timeStamp - speed.at > 60) return;
+    // It keeps turning a little, like a heavy thing on a plate.
+    let turn = limit(speed.turn, -7, 7);
+    let tilt = limit(speed.tilt, -4, 4);
+    animate((seconds) => {
+      move(last, { turn: views[last].turn + turn * seconds, tilt: views[last].tilt + tilt * seconds });
+      const slower = Math.exp(-seconds * 4);
+      turn *= slower;
+      tilt *= slower;
+      return Math.abs(turn) + Math.abs(tilt) > 0.03;
+    });
+  }
+
+  /** Brings an object to the middle, or puts it back. */
+  function toggle(e: MouseEvent) {
+    const id = under(e);
+    glide({ [id]: { ...views[id], zoom: near === id ? 1 : ALONE } });
+  }
+
+  function key(e: KeyboardEvent) {
+    const view = views[last];
+    const by: Record<string, Partial<View>> = {
+      ArrowLeft: { turn: view.turn + 0.15 },
+      ArrowRight: { turn: view.turn - 0.15 },
+      ArrowUp: { tilt: view.tilt + 0.1 },
+      ArrowDown: { tilt: view.tilt - 0.1 },
+      "+": { zoom: view.zoom * 1.12 },
+      "=": { zoom: view.zoom * 1.12 },
+      "-": { zoom: view.zoom / 1.12 },
+    };
+    if (e.key === "Home") goHome();
+    else if (by[e.key]) {
+      stop();
+      move(last, by[e.key]);
+    } else return;
+    e.preventDefault();
+  }
+
+  function zoomable(element: HTMLElement) {
+    stage = element;
+    if (!wheel) return;
+    const turn = (e: WheelEvent) => {
+      e.preventDefault();
+      stop();
+      last = under(e);
+      zoom(last, views[last].zoom * Math.exp(-limit(e.deltaY, -120, 120) * 0.0016));
+    };
+    stage.addEventListener("wheel", turn, { passive: false });
+    return () => stage.removeEventListener("wheel", turn);
+  }
+
+  // ---- Drawing ----
+
+  let renderer = $state.raw<SceneRenderer | null>(null);
+  let failed = $state(false);
+
+  function screen(canvas: HTMLCanvasElement) {
+    let made: SceneRenderer | null = null;
+    const start = () =>
+      made
+        ?.load()
+        .then(() => {
+          if (renderer) return draw();
+          renderer = made;
+          if (!still) goHome();
+        })
+        .catch(fail);
+    const fail = (error: unknown) => {
+      console.error("Prism 3D:", error);
+      failed = true;
+    };
+    const lost = (e: Event) => e.preventDefault();
+    try {
+      made = new SceneRenderer(canvas);
+    } catch (error) {
+      // Outside of the attachment, which would run again.
+      queueMicrotask(() => fail(error));
+      return;
+    }
+    canvas.addEventListener("webglcontextlost", lost);
+    canvas.addEventListener("webglcontextrestored", start);
+    void start();
+    return () => {
+      stop();
+      cancelAnimationFrame(asked);
+      asked = 0;
+      canvas.removeEventListener("webglcontextlost", lost);
+      canvas.removeEventListener("webglcontextrestored", start);
+      made?.close();
+      made = null;
+      renderer = null;
+    };
+  }
+
+  let asked = 0;
+  /** Many changes in one display frame make one picture. */
+  function draw() {
+    asked ||= requestAnimationFrame(() => {
+      asked = 0;
+      if (!renderer) return;
+      const { canvas } = renderer;
+      const sharp = Math.min(2, devicePixelRatio);
+      const [w, h] = [Math.round(wide * sharp), Math.round(tall * sharp)];
+      if (canvas.width !== w) canvas.width = w;
+      if (canvas.height !== h) canvas.height = h;
+      const unit = scale * sharp;
+      const [left, top] = [(w - width * unit) / 2, (h - height * unit) / 2];
+      const list = placed.filter(({ fade }) => fade > 0);
+      renderer.render(list.map((one) => ({ ...one, at: { x: left + one.at.x * unit, y: top + one.at.y * unit, size: one.at.size * unit } })), unit);
+    });
+  }
 
   $effect(() => {
-    const c = glow.getContext("2d")!;
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    c.clearRect(0, 0, glow.width, glow.height);
-    c.lineCap = "round";
-    for (const { width, lights, shift } of drawn) {
-      c.setTransform(GLOW, 0, 0, GLOW, (shift - 30) * GLOW, -10 * GLOW);
-      c.lineWidth = width * 2.6;
-      for (const { d, color } of lights) {
-        let path = traced.get(d);
-        if (!path) traced.set(d, (path = new Path2D(d)));
-        c.strokeStyle = color;
-        c.stroke(path);
-      }
-    }
+    void [placed, wide, tall];
+    if (renderer) draw();
+  });
+  // Still colours cost nothing: the picture stays as it is.
+  $effect(() => {
+    if (renderer?.paint(rows)) draw();
   });
 </script>
 
-<!-- The PC, then what stands around it in three layers, because Safari misplaces a blurred canvas inside an SVG. -->
-<div class="rig" style:--width={width} style:--height={height}>
-<Pc box={[30, 10, width, height]} {rows} {parts} {selected} {onselect} {wheel} />
-<svg viewBox="30 10 {width} {height}" aria-hidden="true">
-  <defs>
-    <linearGradient id="shell" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#fff" stop-opacity="0.5" />
-      <stop offset="0.35" stop-color="#fff" stop-opacity="0.08" />
-      <stop offset="1" stop-color="#fff" stop-opacity="0.28" />
-    </linearGradient>
-    <linearGradient id="sheen" x1="0" y1="0" x2="0.8" y2="1">
-      <stop offset="0" stop-color="#fff" stop-opacity="0.13" />
-      <stop offset="0.42" stop-color="#fff" stop-opacity="0.03" />
-      <stop offset="0.43" stop-color="#fff" stop-opacity="0" />
-    </linearGradient>
-    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#1b212c" />
-      <stop offset="0.45" stop-color="#39434f" />
-      <stop offset="1" stop-color="#161b25" />
-    </linearGradient>
-  </defs>
-
-  <g transform="translate({shift})">
-    {#if has("keyboard")}
-      <rect x={478 - board} y="610" width={board} height="144" rx="13" fill="#0c0f15" stroke="url(#shell)" stroke-width="2" />
-      <rect x={484 - board} y="616" width={board - 12} height="126" rx="8" fill="#05070a" />
-    {/if}
-    {#if has("mousepad")}
-      <rect x="494" y="610" width="160" height="144" rx="18" fill="#0c0f15" stroke="url(#shell)" stroke-width="2" />
-      <rect x="556" y="652" width="36" height="60" rx="18" fill="#232a37" />
-      <path d="M574 652v24 M556 678h36" stroke="#0c0f15" stroke-width="1.5" />
-      <rect x="571.5" y="660" width="5" height="12" rx="2.5" fill="#5a667a" />
-    {/if}
-  </g>
-  {#if has("monitor")}
-    <path d="M806 460h34l5 122h-44Z" fill="url(#metal)" />
-    <path d="M758 584h130a22 12 0 0 1 22 12H736a22 12 0 0 1 22-12Z" fill="#232a37" stroke="url(#shell)" stroke-width="1.5" />
-  {/if}
-  <!-- The same lights twice: a soft glow, then the sharp LEDs -->
-</svg>
-<canvas bind:this={glow} width={width * GLOW} height={height * GLOW}></canvas>
-<svg viewBox="30 10 {width} {height}" role="group">
-  <g fill="none" stroke-linecap="round">
-    {#each drawn as { kind, width, lights, shift } (kind)}
-      <g stroke-width={width} class={kind} transform={shift ? `translate(${shift})` : undefined}>
-        {#each lights as { d, color } (d)}<path {d} stroke={color} />{/each}
-      </g>
-    {/each}
-  </g>
-
-  {#if screen.length}
-    <!-- In front of its own lights. The picture on it splits white light into their colours. -->
-    <rect x="686" y="302" width="274" height="164" rx="11" fill="#07090d" stroke="#2b3342" stroke-width="1.5" />
-    <svg {...SCREEN} viewBox="0 0 260 146">
-      <rect width="260" height="146" rx="4" fill="#141a25" />
-      <path d="M0 98 L104 74" stroke="#fff" stroke-opacity="0.85" stroke-width="2.5" />
-      {#each screen as { color }, i (i)}
-        <path d="M134 {66 + i * 1.8} L262 {48 + i * 12} v12.5 L134 {67.8 + i * 1.8}Z" fill={color} fill-opacity={0.95 - (i % 2) * 0.22} />
-      {/each}
-      <path d="M121 36 L157 100 H85Z" fill="#1d2532" fill-opacity="0.92" stroke="#fff" stroke-opacity="0.85" stroke-width="2.5" stroke-linejoin="round" />
-      <rect width="260" height="146" rx="4" fill="url(#sheen)" />
-    </svg>
-    <path d="M817 460.5h12" stroke="#7c889b" stroke-width="2" stroke-linecap="round" />
-  {/if}
-
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+<div
+  class={["stage", grabbed && "grabbed"]}
+  role="group"
+  aria-label={t.sceneView}
+  tabindex="0"
+  bind:clientWidth={wide}
+  bind:clientHeight={tall}
+  onpointerdown={down}
+  onpointermove={drag}
+  onpointerup={up}
+  onpointercancel={up}
+  ondblclick={toggle}
+  onkeydown={key}
+  {@attach zoomable}
+>
+  <canvas {@attach screen}></canvas>
+  {#if failed}<p>{t.noSceneView}</p>{/if}
   <!-- The same choice exists as real buttons below the drawing -->
-  {#each drawn as { kind, hit, device, shift } (kind)}
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <path
-      class={["hit", selected === device.id && "selected"]}
-      d={hit}
-      transform={shift ? `translate(${shift})` : undefined}
-      onclick={() => onselect(selected === device.id ? null : device.id)}
-    >
-      <title>{label(device)}</title>
-    </path>
-  {/each}
-</svg>
+  <svg viewBox="0 0 {width} {height}" aria-hidden="true">
+    {#each hits as { kind, device, open, fade, d } (kind)}
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <path
+        class={[selected === device.id && "selected"]}
+        style:pointer-events={open ? "all" : "none"}
+        style:opacity={fade}
+        {d}
+        onclick={() => travelled < 5 && onselect(selected === device.id ? null : device.id)}
+      >
+        <title>{label(device)}</title>
+      </path>
+    {/each}
+  </svg>
+  {#if moved && renderer}
+    <button class="home" title={t.resetView} aria-label={t.resetView} onclick={goHome} onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()}>
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4 12a8 8 0 1 0 2.600-5.900 M4 4v4.500h4.500" />
+    </svg>
+    </button>
+  {/if}
 </div>
 
 <style>
-  .rig {
+  .stage {
     position: relative;
-    container-type: size;
     width: 100%;
     height: 100%;
     min-height: 0;
+    cursor: grab;
+    /* Fingers can still scroll the page up and down. */
+    touch-action: pan-y;
+    border-radius: 16px;
   }
-  .rig > svg,
-  .rig > canvas {
+  .grabbed,
+  .grabbed path {
+    cursor: grabbing !important;
+  }
+  canvas,
+  svg {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
-    pointer-events: none;
   }
   canvas {
-    object-fit: contain;
-    /* 13 units of the drawing, whatever its size. */
-    filter: blur(calc(13 * min(100cqw / var(--width), 100cqh / var(--height))));
+    /* An object seen from close fades out instead of being cut. */
+    mask: linear-gradient(#0000, #000 3% 97%, #0000), linear-gradient(90deg, #0000, #000 3% 97%, #0000);
+    mask-composite: intersect;
   }
-  /* Each key is a dark cap with light around it. */
-  .keyboard {
-    fill: #1a202b;
+  .stage > svg {
+    pointer-events: none;
   }
-  .hit {
-    pointer-events: all;
+  path {
     fill: transparent;
     stroke: transparent;
-    stroke-width: 2.5;
+    stroke-width: 2;
     stroke-linejoin: round;
     cursor: pointer;
     transition: stroke 140ms;
   }
-  .hit:hover {
-    stroke: rgb(255 255 255 / 0.4);
+  .stage:not(.grabbed) path:hover {
+    stroke: rgb(255 255 255 / 0.35);
   }
-  .hit.selected {
+  .stage path.selected {
     stroke: #fff;
+  }
+  p {
+    position: absolute;
+    inset: 40% 20% auto;
+    text-align: center;
+  }
+  .home {
+    position: absolute;
+    bottom: 8px;
+    left: 8px;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    border: 0;
+    border-radius: 50%;
+    color: inherit;
+    background: rgb(255 255 255 / 0.12);
+    cursor: pointer;
+  }
+  .home:hover {
+    background: rgb(255 255 255 / 0.22);
+  }
+  .stage .home svg {
+    position: static;
+    width: 18px;
+    height: 18px;
+  }
+  .stage .home path {
+    cursor: pointer;
+    stroke: currentColor;
+    stroke-width: 1.8;
   }
 </style>

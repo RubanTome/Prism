@@ -21,3 +21,7 @@ MEMORY.md
 .idea/
 Thumbs.db
 dist-card/
+
+# Made by models/scene.py, only to look at the objects
+*.blend
+*.blend1
