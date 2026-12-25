@@ -3,7 +3,7 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [svelte()],
-  // The 3D model, see models/pc.py.
+  // The 3D model, see models/scene.py.
   assetsInclude: ["**/*.bin"],
   clearScreen: false,
   server: {

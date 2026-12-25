@@ -6,7 +6,8 @@ import type { DeviceInfo, Frame, HardwareReport, HomeForm, HomeStatus, LightingS
 export interface Backend {
   snapshot(): Promise<Snapshot>;
   setLighting(lighting: LightingState): Promise<void>;
-  frame(): Promise<Frame>;
+  /** Waits for colours newer than `seen`. Null means nothing changed for a while. */
+  frame(seen: number): Promise<[number, Frame] | null>;
   scan(): Promise<HardwareReport>;
   /** Closes every device and searches again. */
   detect(): Promise<DeviceInfo[]>;
@@ -28,7 +29,7 @@ export interface Backend {
 const tauri: Backend = {
   snapshot: () => invoke("get_snapshot"),
   setLighting: (lighting) => invoke("set_lighting", { lighting }),
-  frame: () => invoke("get_frame"),
+  frame: (seen) => invoke("get_frame", { seen }),
   scan: () => invoke("scan_hardware"),
   detect: () => invoke("detect_devices"),
   enableMemory: () => invoke("enable_memory"),

@@ -54,7 +54,7 @@ h2 {
   line-height: 1.2;
 }
 
-/* A slab of glass. The bent backdrop comes from lib/glass.ts. */
+/* A slab of glass. The bent backdrop is drawn by lib/room.ts. */
 .glass {
   position: relative;
   background: linear-gradient(160deg, rgb(58 68 84 / 0.44), rgb(20 25 34 / 0.56) 55%);

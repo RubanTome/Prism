@@ -3,7 +3,7 @@ import { t } from "./i18n";
 import type { ColorOrder, CustomMode, DeviceInfo, Frame, HomeForm, HomeStatus, Lighting, LightingState, UpdateStatus } from "./types";
 
 /** Enough for smooth light without keeping the interface busy. */
-const FRAME_INTERVAL = 50;
+const FRAME_INTERVAL = 40;
 
 class Prism {
   ready = $state(false);
@@ -151,8 +151,13 @@ class Prism {
   }
 
   async #poll() {
+    let seen = 0;
     for (;;) {
-      if (!document.hidden) this.frame = await this.backend.frame();
+      // Nothing to draw in a hidden window.
+      if (document.hidden) await new Promise((resolve) => document.addEventListener("visibilitychange", resolve, { once: true }));
+      // Still lights give no answer, so they cost nothing.
+      const next = await this.backend.frame(seen);
+      if (next) [seen, this.frame] = next;
       await new Promise((resolve) => setTimeout(resolve, FRAME_INTERVAL));
     }
   }

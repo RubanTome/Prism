@@ -43,12 +43,15 @@ let showUpdate = (_: UpdateStatus) => {};
 const setUpdate = (change: Partial<UpdateStatus>) => showUpdate((update = { ...update, ...change }));
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+let lastFrame = "";
+let frameNumber = 0;
+
 export const mock: Backend = {
   snapshot: async () => ({ version: "0.0.0-dev", devices, lighting: structuredClone(lighting) }),
   setLighting: async (next) => {
     lighting = next;
   },
-  frame: async () => {
+  frame: async (seen) => {
     const phase = performance.now() / 4000;
     const frame: Frame = {};
     for (const { id, zones } of devices) {
@@ -62,7 +65,10 @@ export const mock: Backend = {
         return color.map((v) => Math.round(v * level)) as Rgb;
       });
     }
-    return frame;
+    const text = JSON.stringify(frame);
+    if (text === lastFrame && seen === frameNumber) return null;
+    lastFrame = text;
+    return [++frameNumber, frame];
   },
   scan: async () => ({
     motherboard: "Example Board X",
