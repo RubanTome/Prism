@@ -69,6 +69,8 @@ pub struct ScreenInfo {
     pub tinted: bool,
     pub contents: Vec<Content>,
     pub can_turn_off: bool,
+    /// Whether the screen can draw the readings over a picture.
+    pub readings_on_picture: bool,
     pub max_frames: usize,
     /// Longest time each reading or each content can stay.
     pub max_seconds: u8,
@@ -108,6 +110,8 @@ pub struct ScreenState {
     pub turn: u8,
     /// What `Content::Cycle` goes through.
     pub cycle: Vec<Content>,
+    /// Draws the readings over the picture.
+    pub over_picture: bool,
 }
 
 impl Default for ScreenState {
@@ -121,6 +125,7 @@ impl Default for ScreenState {
             color: Rgb::new(0, 255, 255),
             turn: 0,
             cycle: vec![Content::Readings, Content::Picture],
+            over_picture: true,
         }
     }
 }
@@ -136,6 +141,7 @@ impl ScreenState {
             self.turn = 0;
         }
         self.on |= !info.can_turn_off;
+        self.over_picture &= info.readings_on_picture;
         self.cycle
             .retain(|c| *c != Content::Cycle && info.contents.contains(c));
         self
@@ -156,11 +162,13 @@ impl ScreenState {
     /// Whether the screen needs new readings all the time.
     pub fn is_live(&self) -> bool {
         self.on
-            && match self.content {
-                Content::Readings => true,
-                Content::Cycle => self.cycle.contains(&Content::Readings),
-                _ => false,
-            }
+            && (self.shows(Content::Readings)
+                || (self.over_picture && !self.readings.is_empty() && self.shows(Content::Picture)))
+    }
+
+    /// Whether `content` is shown, now or in its turn.
+    pub fn shows(&self, content: Content) -> bool {
+        self.content == content || (self.content == Content::Cycle && self.cycle.contains(&content))
     }
 
     /// The readings that the current look can show.
@@ -677,6 +685,7 @@ mod tests {
             tinted: true,
             contents: vec![Content::Readings, Content::Picture, Content::Cycle],
             can_turn_off: true,
+            readings_on_picture: true,
             max_frames: 2,
             max_seconds: 30,
             turns: vec![0, 1, 2, 3],

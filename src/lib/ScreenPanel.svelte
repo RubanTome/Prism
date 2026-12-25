@@ -2,7 +2,7 @@
   import { fromHex, toHex } from "./color";
   import ColorField from "./ColorField.svelte";
   import { language, t } from "./i18n";
-  import { atOnce, compose, Pictures, readingName, shownReadings, toPixels, type Draft } from "./screen-art";
+  import { atOnce, compose, drawOver, Pictures, readingName, shownReadings, toPixels, type Draft } from "./screen-art";
   import { screens } from "./screens.svelte";
   import type { Reading, Rgb, ScreenContent, ScreenStatus } from "./types";
 
@@ -18,7 +18,8 @@
   const shown = $derived(status.state);
   const known = $derived(info.looks[shown.look] ?? []);
   const uses = (content: ScreenContent) => shown.content === content || (shown.content === "cycle" && shown.cycle.includes(content));
-  const changing = $derived(shown.content === "cycle" || (shown.content === "readings" && !atOnce(status) && shownReadings(status).length > 1));
+  const over = $derived(info.readings_on_picture && shown.over_picture && uses("picture"));
+  const changing = $derived(shown.content === "cycle" || ((shown.content === "readings" || over) && !atOnce(status) && shownReadings(status).length > 1));
 
   const changed = <T,>(list: T[], one: T, wanted: boolean) => (wanted ? [...list.filter((v) => v !== one), one] : list.filter((v) => v !== one));
   function toggleReading(reading: Reading, wanted: boolean) {
@@ -118,7 +119,13 @@
   function preview(canvas: HTMLCanvasElement) {
     const pen = canvas.getContext("2d")!;
     $effect(() => {
-      if (editing) return compose(pen, info, draft, first, pictures?.size ?? [1, 1]);
+      if (editing) {
+        compose(pen, info, draft, first, pictures?.size ?? [1, 1]);
+        // Shows where the values will be, to place the picture around them.
+        const [reading] = shownReadings(status);
+        if (info.readings_on_picture && shown.over_picture && reading) drawOver(pen, status, reading);
+        return;
+      }
       const face = screens.faces[info.id];
       if (face) pen.drawImage(face.canvas, 0, 0);
     });
@@ -264,6 +271,16 @@
     </section>
   {/if}
 
+  {#if uses("picture") && info.readings_on_picture}
+    <section>
+      <label class="follow">
+        <input type="checkbox" role="switch" checked={shown.over_picture} onchange={(e) => screens.edit(info.id, { over_picture: e.currentTarget.checked })} />
+        {t.overPicture}
+      </label>
+      {#if over}<p class="hint">{t.aboutOverPicture}</p>{/if}
+    </section>
+  {/if}
+
   {#if uses("readings")}
     <section>
       <h3>{t.look}</h3>
@@ -273,6 +290,8 @@
         {/each}
       </div>
     </section>
+  {/if}
+  {#if uses("readings") || over}
     <section>
       <h3>{t.toShow}</h3>
       <div class="checks">
@@ -292,7 +311,7 @@
     </section>
   {/if}
 
-  {#if uses("readings") && info.tinted}<ColorField value={shown.color} onchange={(next) => screens.edit(info.id, { color: next })} />{/if}
+  {#if (uses("readings") && info.tinted) || over}<ColorField value={shown.color} onchange={(next) => screens.edit(info.id, { color: next })} />{/if}
 {/if}
 
 <style>

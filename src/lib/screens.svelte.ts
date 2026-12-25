@@ -1,6 +1,6 @@
 // The small screens of the devices: their settings, and what they show now.
 import type { Backend } from "./api";
-import { atOnce, contents, drawMascot, drawReading, fromPixels, shownReadings } from "./screen-art";
+import { atOnce, contents, drawMascot, drawOver, drawReading, fromPixels, shownReadings } from "./screen-art";
 import type { Reading, ScreenContent, ScreenState, ScreenStatus } from "./types";
 
 /** Every change is written to the disk, so a slider sends only some of them. */
@@ -131,7 +131,7 @@ class Screens {
     const all = shownReadings(status);
     const chosen = atOnce(status) ? [...all].sort((a, b) => Number(a === "name") - Number(b === "name")).slice(0, 1) : all;
     const steps = list.flatMap((content): { content: ScreenContent; reading?: Reading }[] =>
-      content === "readings" && chosen.length ? chosen.map((reading) => ({ content, reading })) : [{ content }],
+      (content === "readings" || (content === "picture" && state.over_picture)) && chosen.length ? chosen.map((reading) => ({ content, reading })) : [{ content }],
     );
     const show = JSON.stringify([steps, state.seconds, player.held]);
     // A new reading of the same kind does not start everything again.
@@ -151,6 +151,7 @@ class Screens {
     } else if (frames) {
       const delay = Math.max(20, picture!.delay);
       fromPixels(pen, info, player.pixels, Math.floor(performance.now() / delay) % frames);
+      if (now.reading) drawOver(pen, status, now.reading);
     } else if (now.content === "mascot") drawMascot(pen, info);
     else drawReading(pen, status, now.reading);
     player.face = { canvas, number: player.face.number + 1 };
