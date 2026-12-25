@@ -227,6 +227,9 @@ fn main() -> ExitCode {
     if asked(memory::STATUS) {
         return memory::status();
     }
+    if let Some(code) = system::pick_for_another() {
+        return code;
+    }
     let replacing = system::wait_for_previous();
     let mut setup = Ok(());
     if asked(memory::SETUP) {
@@ -238,6 +241,15 @@ fn main() -> ExitCode {
     } else if memory::hand_over() {
         return ExitCode::SUCCESS;
     }
+
+    // By default there is one thread for each core of the processor, which mostly
+    // take memory: what they do is short, and the rest has threads of its own.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(3)
+        .enable_all()
+        .build()
+        .expect("the threads must start");
+    tauri::async_runtime::set(runtime.handle().clone());
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {

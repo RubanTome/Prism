@@ -3,7 +3,7 @@
 //! Function ids and structures come from OpenRGB (NVFC and i2c_smbus_nvapi,
 //! by Adam Honse). SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::DeviceError;
+use crate::{screen::Reading, DeviceError};
 use std::{ffi::c_void, mem::transmute, ptr::null_mut, time::Duration};
 use windows::{
     core::{s, w},
@@ -16,6 +16,8 @@ type Initialize = unsafe extern "C" fn() -> i32;
 type EnumGpus = unsafe extern "C" fn(*mut Handle, *mut i32) -> i32;
 type PciIds = unsafe extern "C" fn(Handle, *mut u32, *mut u32, *mut u32, *mut u32) -> i32;
 type Transfer = unsafe extern "C" fn(Handle, *mut I2cInfo, *mut u32) -> i32;
+type Table = unsafe extern "C" fn(Handle, *mut u32) -> i32;
+type Thermal = unsafe extern "C" fn(Handle, u32, *mut u32) -> i32;
 type Tach = unsafe extern "C" fn(Handle, *mut u32) -> i32;
 
 /// NV_I2C_INFO_V3
@@ -48,11 +50,47 @@ const LIGHTING_PORT: u8 = 1;
 const ATTEMPTS: usize = 4;
 const ATTEMPT_GAP: Duration = Duration::from_millis(3);
 
+/// Sizes in numbers of 32 bits and versions of NV_GPU_THERMAL_SETTINGS_V2,
+/// NV_GPU_CLOCK_FREQUENCIES_V2 and NV_GPU_DYNAMIC_PSTATES_INFO_EX, from the
+/// public header of NVIDIA.
+const THERMAL: (usize, u32) = (2 + 3 * 5, 2);
+const CLOCKS: (usize, u32) = (2 + 32 * 2, 2);
+const USAGE: (usize, u32) = (2 + 8 * 2, 1);
+const ALL_SENSORS: u32 = 15;
+/// The part of the card a sensor measures.
+const ON_GPU: u32 = 1;
+
+/// An empty structure with its version, which also tells its size.
+fn table<const N: usize>(version: u32) -> [u32; N] {
+    let mut table = [0; N];
+    table[0] = version << 16 | (N * 4) as u32;
+    table
+}
+
+/// The first value of a list where each one follows whether it is known.
+fn first_known<const N: usize>(table: &[u32; N]) -> Option<u32> {
+    (table[2] & 1 == 1).then_some(table[3])
+}
+
+fn gpu_temperature(table: &[u32; THERMAL.0]) -> Option<u32> {
+    let sensors = table[2..].as_chunks::<5>().0;
+    let known = sensors.iter().take(table[1] as usize);
+    let mut on_gpu = known.filter(|sensor| sensor[4] == ON_GPU);
+    // Signed, but a card in use is never below zero.
+    on_gpu
+        .next()
+        .map(|s| s[3])
+        .filter(|t| (1..=150).contains(t))
+}
+
 pub struct Gpu {
     handle: Handle,
     read: Transfer,
     write: Transfer,
     tach: Option<Tach>,
+    thermal: Option<Thermal>,
+    clocks: Option<Table>,
+    usage: Option<Table>,
     pub vendor: u16,
     pub device: u16,
     pub subsystem_vendor: u16,
@@ -87,6 +125,9 @@ pub fn gpus() -> Result<Vec<Gpu>, DeviceError> {
         let write: Transfer = transmute(find(0x283A_C65A)?);
         let read: Transfer = transmute(find(0x4D7B_0709)?);
         let tach: Option<Tach> = find(0x5F60_8315).ok().map(|f| transmute(f));
+        let thermal: Option<Thermal> = find(0xE364_0A56).ok().map(|f| transmute(f));
+        let clocks: Option<Table> = find(0xDCB6_16C3).ok().map(|f| transmute(f));
+        let usage: Option<Table> = find(0x60DE_D2ED).ok().map(|f| transmute(f));
 
         check(initialize())?;
         let mut handles = [null_mut(); 64];
@@ -108,6 +149,9 @@ pub fn gpus() -> Result<Vec<Gpu>, DeviceError> {
                 read,
                 write,
                 tach,
+                thermal,
+                clocks,
+                usage,
                 vendor: device as u16,
                 device: (device >> 16) as u16,
                 subsystem_vendor: subsystem as u16,
@@ -159,6 +203,35 @@ impl Gpu {
         // SAFETY: the signature matches NvAPI_GPU_GetTachReading.
         check(unsafe { self.tach?(self.handle, &mut speed) }).ok()?;
         Some(speed)
+    }
+
+    /// None for what only the other library of NVIDIA knows, see `nvml`.
+    pub fn reading(&self, reading: Reading) -> Option<u32> {
+        match reading {
+            Reading::Fan => self.fan_speed(),
+            Reading::Temperature => {
+                let mut sensors = table::<{ THERMAL.0 }>(THERMAL.1);
+                // SAFETY: the signature matches NvAPI_GPU_GetThermalSettings,
+                // and the version tells the size.
+                check(unsafe { self.thermal?(self.handle, ALL_SENSORS, sensors.as_mut_ptr()) })
+                    .ok()?;
+                gpu_temperature(&sensors)
+            }
+            Reading::Clock => {
+                let mut clocks = table::<{ CLOCKS.0 }>(CLOCKS.1);
+                // SAFETY: as above, with NvAPI_GPU_GetAllClockFrequencies.
+                check(unsafe { self.clocks?(self.handle, clocks.as_mut_ptr()) }).ok()?;
+                // Given in kHz, the graphics clock first.
+                first_known(&clocks).map(|khz| khz / 1000)
+            }
+            Reading::Usage => {
+                let mut usage = table::<{ USAGE.0 }>(USAGE.1);
+                // SAFETY: as above, with NvAPI_GPU_GetDynamicPstatesInfoEx.
+                check(unsafe { self.usage?(self.handle, usage.as_mut_ptr()) }).ok()?;
+                first_known(&usage)
+            }
+            _ => None,
+        }
     }
 
     fn transfer(
@@ -222,5 +295,26 @@ mod tests {
         assert_eq!(size_of::<I2cInfo>(), 64);
         assert_eq!(std::mem::offset_of!(I2cInfo, data), 32);
         assert_eq!(std::mem::offset_of!(I2cInfo, is_port_set), 56);
+        // Sizes in the public header: 68, 264 and 72 bytes
+        assert_eq!(table::<{ THERMAL.0 }>(THERMAL.1)[0], 0x2_0044);
+        assert_eq!(table::<{ CLOCKS.0 }>(CLOCKS.1)[0], 0x2_0108);
+        assert_eq!(table::<{ USAGE.0 }>(USAGE.1)[0], 0x1_0048);
+    }
+
+    #[test]
+    fn only_known_values_are_read() {
+        let mut usage = table::<{ USAGE.0 }>(USAGE.1);
+        usage[3] = 42;
+        assert_eq!(first_known(&usage), None);
+        usage[2] = 1;
+        assert_eq!(first_known(&usage), Some(42));
+
+        let mut sensors = table::<{ THERMAL.0 }>(THERMAL.1);
+        // The memory of the card, then the card itself
+        sensors[2..12].copy_from_slice(&[0, 0, 0, 80, 2, 0, 0, 0, 55, 1]);
+        sensors[1] = 1;
+        assert_eq!(gpu_temperature(&sensors), None);
+        sensors[1] = 2;
+        assert_eq!(gpu_temperature(&sensors), Some(55));
     }
 }

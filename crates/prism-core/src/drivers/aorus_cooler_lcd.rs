@@ -49,8 +49,8 @@ const PAUSE: Duration = Duration::from_millis(12);
 const ATTEMPTS: usize = 3;
 
 /// How often the cooler gets the temperature of the processor. Its fans follow
-/// it too, as with the software of the maker.
-const FEED: Duration = Duration::from_secs(2);
+/// it too. Both are as with the software of the maker.
+const FEED: Duration = Duration::from_secs(5);
 
 /// The cooler has three speeds to go from one reading to the next.
 const MAX_SECONDS: u8 = 3;
@@ -97,6 +97,7 @@ impl Lcd {
                 tinted: true,
                 contents: vec![Content::Readings, Content::Picture],
                 can_turn_off: false,
+                readings_on_picture: false,
                 max_seconds: MAX_SECONDS,
                 max_frames: 1,
                 turns: vec![0, 1, 2, 3],

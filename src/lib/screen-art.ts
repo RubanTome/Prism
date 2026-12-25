@@ -173,6 +173,21 @@ export function drawReading(pen: Pen, status: ScreenStatus, reading: Reading | u
   pen.fillText(units[reading], x, text ? y + 58 : y + 24);
 }
 
+/** Where the card writes a reading over a picture: see OVERLAY_PLACE in gigabyte_lcd.rs. */
+export function drawOver(pen: Pen, { state, readings }: ScreenStatus, reading: Reading) {
+  pen.textAlign = "left";
+  pen.textBaseline = "top";
+  pen.fillStyle = css(state.color);
+  pen.font = `600 20px "Mona Sans Variable", "Segoe UI", sans-serif`;
+  pen.fillText(readingName(reading), 146, 64);
+  pen.font = `700 54px "Mona Sans Variable", "Segoe UI", sans-serif`;
+  const value = String(readings[reading] ?? "–");
+  pen.fillText(value, 146, 92);
+  const after = 154 + pen.measureText(value).width;
+  pen.font = `600 20px "Mona Sans Variable", "Segoe UI", sans-serif`;
+  pen.fillText(units[reading], after, 120);
+}
+
 /** Stands for the character of the maker. */
 export function drawMascot(pen: Pen, { width, height }: ScreenInfo) {
   pen.fillStyle = "#05070b";

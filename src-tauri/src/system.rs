@@ -1,6 +1,12 @@
 //! The few things asked directly to Windows.
 
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsString,
+    io::Write,
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+    process::{Command, ExitCode, Stdio},
+};
 use windows::{
     core::{w, HSTRING, PCWSTR},
     Win32::{
@@ -20,13 +26,15 @@ use windows::{
                 FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH,
             },
             WindowsAndMessaging::{
-                LoadImageW, SendMessageW, ICON_BIG, IMAGE_ICON, LR_SHARED, SW_SHOWNORMAL,
-                WM_SETICON,
+                AllowSetForegroundWindow, LoadImageW, SendMessageW, ICON_BIG, IMAGE_ICON,
+                LR_SHARED, SW_SHOWNORMAL, WM_SETICON,
             },
         },
     },
 };
 
+/// Followed by the window that the file window belongs to.
+const PICK: &str = "--pick-picture";
 /// Followed by the id of the process the new one replaces.
 const AFTER: &str = "--after";
 const LONGEST_EXIT_MS: u32 = 10_000;
@@ -40,7 +48,49 @@ pub fn restart_for_memory() -> Result<(), String> {
 }
 
 /// Lets the user choose a picture. Waits for them, so not for the main thread.
+///
+/// The file window loads a large part of Windows, which never leaves the memory
+/// of the program that opened it. So another Prism opens it, and ends with it.
 pub fn pick_picture(owner: isize) -> Result<Option<PathBuf>, String> {
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    let child = Command::new(program)
+        .args([PICK, &owner.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    // SAFETY: only takes a number. Without it the window could open behind.
+    let _ = unsafe { AllowSetForegroundWindow(child.id()) };
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    let (letters, _) = output.stdout.as_chunks::<2>();
+    let letters: Vec<u16> = letters.iter().map(|b| u16::from_le_bytes(*b)).collect();
+    Ok((!letters.is_empty()).then(|| OsString::from_wide(&letters).into()))
+}
+
+/// Does what `pick_picture` asks for. None when nobody asked.
+pub fn pick_for_another() -> Option<ExitCode> {
+    let mut arguments = std::env::args().skip_while(|a| a != PICK);
+    arguments.next()?;
+    let owner = arguments.next()?.parse().ok()?;
+    let told = match open_file_window(owner) {
+        Ok(path) => {
+            let letters = path.iter().flat_map(|p| p.as_os_str().encode_wide());
+            let bytes: Vec<u8> = letters.flat_map(u16::to_le_bytes).collect();
+            std::io::stdout().write_all(&bytes).is_ok()
+        }
+        Err(e) => {
+            let _ = std::io::stderr().write_all(e.as_bytes());
+            false
+        }
+    };
+    Some(ExitCode::from(u8::from(!told)))
+}
+
+fn open_file_window(owner: isize) -> Result<Option<PathBuf>, String> {
     // SAFETY: COM is started for this thread, and stopped only after the last
     // use of the dialog. Every text outlives the calls.
     unsafe {

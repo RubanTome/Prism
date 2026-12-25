@@ -1,13 +1,13 @@
 //! Live values of NVIDIA cards, from the library installed with their driver.
 
-use crate::{
-    screen::{Reading, Readings},
-    DeviceError,
-};
+use crate::{screen::Reading, DeviceError};
 use std::{ffi::c_void, mem::transmute, ptr::null_mut};
 use windows::{
     core::{s, w, PCSTR},
-    Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
+    Win32::{
+        Foundation::{FreeLibrary, HMODULE},
+        System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
+    },
 };
 
 type Card = *mut c_void;
@@ -37,7 +37,27 @@ const GRAPHICS_CLOCK: u32 = 0;
 const MEMORY_CLOCK: u32 = 2;
 const GPU_SENSOR: u32 = 0;
 
+/// The library, which leaves the memory once dropped.
+struct Library {
+    module: HMODULE,
+    /// Set once it is started.
+    stop: Option<Initialize>,
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        // SAFETY: nothing of the library is used after its owner.
+        unsafe {
+            if let Some(stop) = self.stop {
+                stop();
+            }
+            let _ = FreeLibrary(self.module);
+        }
+    }
+}
+
 pub struct Nvml {
+    _library: Library,
     card: Card,
     temperature: Value,
     clock: Value,
@@ -62,17 +82,20 @@ impl Nvml {
     pub fn open(device_id: u32, subsystem_id: u32) -> Result<Self, DeviceError> {
         // SAFETY: only the system folder is searched, and the signatures match NVML.
         unsafe {
-            let library = LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+            let module = LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
                 .map_err(|e| DeviceError::Io(format!("nvml.dll: {}", e.message())))?;
+            let mut library = Library { module, stop: None };
             let find = |name: PCSTR| {
-                GetProcAddress(library, name)
+                GetProcAddress(module, name)
                     .ok_or_else(|| DeviceError::Io("nvml.dll is too old".into()))
             };
             let initialize: Initialize = transmute(find(s!("nvmlInit_v2"))?);
             let count: Count = transmute(find(s!("nvmlDeviceGetCount_v2"))?);
             let by_index: ByIndex = transmute(find(s!("nvmlDeviceGetHandleByIndex_v2"))?);
             let pci_info: PciInfo = transmute(find(s!("nvmlDeviceGetPciInfo_v3"))?);
+            let stop: Initialize = transmute(find(s!("nvmlShutdown"))?);
             check(initialize())?;
+            library.stop = Some(stop);
             let mut cards = 0;
             check(count(&mut cards))?;
             let temperature: Value = transmute(find(s!("nvmlDeviceGetTemperature"))?);
@@ -87,6 +110,7 @@ impl Nvml {
                 check(pci_info(card, &mut pci))?;
                 if (pci.device_id, pci.subsystem_id) == (device_id, subsystem_id) {
                     return Ok(Self {
+                        _library: library,
                         card,
                         temperature,
                         clock,
@@ -100,41 +124,31 @@ impl Nvml {
         Err(DeviceError::Io("NVML does not know this card".into()))
     }
 
-    /// A value the card does not give is left out.
-    pub fn read(&self) -> Result<Readings, DeviceError> {
-        let mut readings = Readings::new();
-        let value = |call: Value, kind| {
-            let mut value = 0;
-            // SAFETY: the card is valid as long as the library is loaded.
-            check(unsafe { call(self.card, kind, &mut value) }).map(|()| value)
+    /// None for a value the card does not give.
+    pub fn read(&self, reading: Reading) -> Option<u32> {
+        let (mut value, mut usage, mut memory) = (0, [0; 2], [0; 3]);
+        // SAFETY: the card is valid as long as the library is loaded, and the
+        // sizes match what NVML writes.
+        let status = unsafe {
+            match reading {
+                Reading::Temperature => (self.temperature)(self.card, GPU_SENSOR, &mut value),
+                Reading::Clock => (self.clock)(self.card, GRAPHICS_CLOCK, &mut value),
+                Reading::MemoryClock => (self.clock)(self.card, MEMORY_CLOCK, &mut value),
+                Reading::Usage => (self.usage)(self.card, &mut usage),
+                Reading::MemoryUsage => (self.memory)(self.card, &mut memory),
+                Reading::Power => (self.power)(self.card, &mut value),
+                _ => return None,
+            }
         };
-        readings.insert(Reading::Temperature, value(self.temperature, GPU_SENSOR)?);
-        let clocks = [
-            (Reading::Clock, GRAPHICS_CLOCK),
-            (Reading::MemoryClock, MEMORY_CLOCK),
-        ];
-        for (reading, kind) in clocks {
-            readings.extend(value(self.clock, kind).ok().map(|v| (reading, v)));
-        }
-        let (mut usage, mut memory, mut power) = ([0; 2], [0; 3], 0);
-        // SAFETY: the sizes match what NVML writes.
-        unsafe {
-            if check((self.usage)(self.card, &mut usage)).is_ok() {
-                readings.insert(Reading::Usage, usage[0]);
-            }
-            if check((self.memory)(self.card, &mut memory)).is_ok() {
-                let [total, _, used] = memory;
-                readings.insert(
-                    Reading::MemoryUsage,
-                    (used * 100).checked_div(total).unwrap_or_default() as u32,
-                );
-            }
+        check(status).ok()?;
+        let [total, _, used] = memory;
+        Some(match reading {
+            Reading::Usage => usage[0],
+            Reading::MemoryUsage => (used * 100).checked_div(total).unwrap_or_default() as u32,
             // Given in milliwatts.
-            if check((self.power)(self.card, &mut power)).is_ok() {
-                readings.insert(Reading::Power, (power + 500) / 1000);
-            }
-        }
-        Ok(readings)
+            Reading::Power => (value + 500) / 1000,
+            _ => value,
+        })
     }
 }
 

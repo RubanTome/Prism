@@ -10,7 +10,7 @@ use crate::{
     screen::{
         Content, Pace, Picture, Reading, Readings, Screen, ScreenInfo, ScreenState, UploadTimes,
     },
-    DeviceError,
+    DeviceError, Rgb,
 };
 use std::{
     collections::BTreeMap,
@@ -70,8 +70,20 @@ const ORDER: [Option<Reading>; 8] = [
     Some(Reading::Power),
 ];
 
+/// Where the values start over a picture: their name, then the number below it,
+/// up to the right edge. Lower, they would leave the screen.
+const OVERLAY_PLACE: [u16; 2] = [146, 64];
+
+/// The values are read this often. A transfer keeps a processor core busy for
+/// 23 ms, so they are only sent when they moved, or got old.
+const FEED: Duration = Duration::from_secs(2);
+const FEEDS_UNTIL_OLD: u32 = 5;
+
 /// Time a command takes.
 const COMMAND: Duration = Duration::from_millis(550);
+/// Just enough for the screen to have read a command, before the one that
+/// stops it from drawing.
+const BRIEF: Duration = Duration::from_millis(30);
 /// Time to store a page.
 const STORE: Duration = Duration::from_millis(12);
 /// The screen forgets half a page after 1.2 seconds. Sending it again earlier
@@ -182,10 +194,15 @@ struct Lcd {
     info: ScreenInfo,
     bus: Box<dyn Bus>,
     gpu: Option<Arc<Mutex<nvapi::Gpu>>>,
-    /// Loaded once a look needs live values.
+    /// Loaded while a value needs it.
     nvml: Option<Nvml>,
     /// The last page sent for each command, so that only changes are sent.
-    sent: BTreeMap<u8, Page>,
+    /// The overlay has one for each kind of picture.
+    sent: BTreeMap<(u8, u8), Page>,
+    /// The readings on screen, the last ones sent, and how many reads ago.
+    live: Vec<Reading>,
+    fed: Readings,
+    age: u32,
     /// Whether real time must pass. Never false outside of tests.
     real: bool,
 }
@@ -208,6 +225,7 @@ impl Lcd {
                     Content::Cycle,
                 ],
                 can_turn_off: true,
+                readings_on_picture: true,
                 max_seconds: 30,
                 max_frames: MAX_FRAMES,
                 turns: vec![0, 2],
@@ -222,6 +240,9 @@ impl Lcd {
             gpu,
             nvml: None,
             sent: BTreeMap::new(),
+            live: Vec::new(),
+            fed: Readings::new(),
+            age: 0,
             real: true,
         }
     }
@@ -235,13 +256,14 @@ impl Lcd {
     /// Sends a command, unless the screen already follows it.
     fn set(&mut self, code: u8, arguments: &[u8]) -> Result<(), DeviceError> {
         let page = command(code, arguments);
-        if self.sent.get(&code) == Some(&page) {
+        let kind = if code == OVERLAY { arguments[0] } else { 0 };
+        if self.sent.get(&(code, kind)) == Some(&page) {
             return Ok(());
         }
         // Forgotten until it has arrived.
-        self.sent.remove(&code);
+        self.sent.remove(&(code, kind));
         self.bus.write(&page)?;
-        self.sent.insert(code, page);
+        self.sent.insert((code, kind), page);
         self.rest(COMMAND);
         Ok(())
     }
@@ -284,20 +306,16 @@ impl Lcd {
         self.bus.write(&command(CANCEL, &[0xAB, 0xCD, 0xEF]))?;
         pace.wait(COMMAND)?;
         send(command(POWER, &[ON]))?;
-        // No values over the picture.
-        for kind in [1, 2] {
-            send(command(OVERLAY, &[kind, 0xFF, 0xFF, 0xFF]))?;
-        }
-        if animated {
-            // It goes to the half of the memory that is not on screen, and the end
-            // of the upload swaps them only if this mode is the current one.
-            self.bus.write(&command(MODE, &[ANIMATION_MODE]))?;
-            pace.wait(Duration::from_millis(30))?;
+        // The end of the upload accepts the picture only if this mode is the
+        // current one, or the screen stays empty. The start stops the drawing:
+        // it follows at once, because the old picture may be damaged.
+        let mode = if animated {
+            ANIMATION_MODE
         } else {
-            // The old picture is erased, and the screen can restart for ever if it
-            // reads an empty one: it stays on a look until the new one is whole.
-            send(command(MODE, &[1]))?;
-        }
+            PICTURE_MODE
+        };
+        self.bus.write(&command(MODE, &[mode]))?;
+        pace.wait(BRIEF)?;
         send(command(MARK, &[BEGIN]))?;
         send(header(picture, pages.len()))?;
         pace.wait(erase_time(pages.len(), animated))?;
@@ -314,13 +332,11 @@ impl Lcd {
             )));
         }
         pace.wait(COMMAND)?;
-        if !animated {
-            return send(command(MARK, &[END]));
-        }
         self.bus.write(&command(MARK, &[END]))?;
-        pace.wait(Duration::from_millis(30))?;
+        pace.wait(if animated { BRIEF } else { COMMAND })?;
+        // Asked for the mode it is already in, the screen would not draw again.
         self.bus.write(&command(MODE, &[1]))?;
-        pace.wait(CLEANING)
+        pace.wait(if animated { CLEANING } else { COMMAND * 2 })
     }
 }
 
@@ -330,20 +346,35 @@ impl Screen for Lcd {
     }
 
     fn show(&mut self, state: &ScreenState, animated: bool) -> Result<(), DeviceError> {
+        if !state.is_live() {
+            self.nvml = None;
+        }
         if !state.on {
             return self.set(POWER, &[OFF]);
         }
         self.set(POWER, &[ON])?;
-        let uses = |content| {
-            state.content == content
-                || (state.content == Content::Cycle && state.cycle.contains(&content))
-        };
-        if uses(Content::Readings) {
+        self.live.clear();
+        if state.is_live() {
+            self.live.extend(state.shown_readings(&self.info));
+        }
+        // The values may have grown old while nothing showed them.
+        self.fed.clear();
+        if state.shows(Content::Readings) || state.shows(Content::Picture) {
             let mut arguments = ORDER
-                .map(|r| u8::from(r.is_some_and(|r| state.readings.contains(&r))))
+                .map(|r| u8::from(r.is_some_and(|r| self.live.contains(&r))))
                 .to_vec();
             arguments.push(state.seconds);
             self.set(READINGS, &arguments)?;
+        }
+        if state.shows(Content::Picture) {
+            let [x, y] = OVERLAY_PLACE.map(u16::to_be_bytes);
+            let Rgb { r, g, b } = state.color;
+            let over = u8::from(state.over_picture && !self.live.is_empty());
+            // One for still pictures and one for animations
+            for kind in [1, 2] {
+                let place = [0, 0, 0, 0, x[0], x[1], y[0], y[1]];
+                self.set(OVERLAY, &[&[kind, r, g, b][..], &place, &[over]].concat())?;
+            }
         }
         if state.content == Content::Cycle {
             let mut arguments = vec![state.seconds];
@@ -360,7 +391,7 @@ impl Screen for Lcd {
             // The picture is damaged: leave it, and go back to a look of the screen.
             self.rest(FORGET);
             let _ = self.bus.write(&command(CANCEL, &[0xAB, 0xCD, 0xEF]));
-            self.rest(COMMAND);
+            self.rest(BRIEF);
             let _ = self.bus.write(&command(MODE, &[1]));
             self.rest(COMMAND);
         }
@@ -368,30 +399,54 @@ impl Screen for Lcd {
     }
 
     fn feed_every(&self, state: &ScreenState) -> Option<Duration> {
-        state.is_live().then_some(Duration::from_secs(1))
+        state.is_live().then_some(FEED)
     }
 
     fn feed(&mut self) -> Result<Readings, DeviceError> {
         let Some(gpu) = &self.gpu else {
             return Ok(Readings::new());
         };
-        let (device, subsystem, fan) = {
+        // What the driver of the lights knows costs nothing more. The other
+        // library takes memory, so it only comes for what is left.
+        let (device, subsystem, mut readings) = {
             let gpu = gpu.lock().unwrap_or_else(PoisonError::into_inner);
-            (gpu.device_id(), gpu.subsystem_id(), gpu.fan_speed())
+            let known = |r: &Reading| Some((*r, gpu.reading(*r)?));
+            let readings: Readings = self.live.iter().filter_map(known).collect();
+            (gpu.device_id(), gpu.subsystem_id(), readings)
         };
-        if self.nvml.is_none() {
-            self.nvml = Some(Nvml::open(device, subsystem)?);
+        let left: Vec<Reading> = (self.live.iter().copied())
+            .filter(|r| *r != Reading::Fan && !readings.contains_key(r))
+            .collect();
+        if left.is_empty() {
+            self.nvml = None;
+        } else {
+            if self.nvml.is_none() {
+                self.nvml = Some(Nvml::open(device, subsystem)?);
+            }
+            if let Some(nvml) = &self.nvml {
+                readings.extend(left.iter().filter_map(|r| Some((*r, nvml.read(*r)?))));
+            }
         }
-        let mut readings = self
-            .nvml
-            .as_ref()
-            .map(Nvml::read)
-            .transpose()?
-            .unwrap_or_default();
-        readings.extend(fan.map(|rpm| (Reading::Fan, rpm)));
-        self.bus.write(&command(VALUES, &values(&readings)))?;
+        self.age += 1;
+        if self.age >= FEEDS_UNTIL_OLD || moved(&self.fed, &readings) {
+            self.bus.write(&command(VALUES, &values(&readings)))?;
+            self.fed.clone_from(&readings);
+            self.age = 0;
+        }
         Ok(readings)
     }
+}
+
+/// Whether somebody could care about the difference.
+fn moved(old: &Readings, new: &Readings) -> bool {
+    let step = |r| match r {
+        Reading::Clock | Reading::MemoryClock => 15,
+        Reading::Fan => 50,
+        Reading::Usage => 2,
+        Reading::Power => 3,
+        _ => 1,
+    };
+    !old.keys().eq(new.keys()) || new.iter().any(|(r, v)| v.abs_diff(old[r]) >= step(*r))
 }
 
 /// The live values, in the order and sizes the screen expects.
@@ -429,7 +484,7 @@ fn header(picture: &Picture, pages: usize) -> Page {
             picture.delay.clamp(20, 255),
         )
     } else {
-        (1, 100)
+        (0, 0)
     };
     arguments.extend(place);
     arguments.extend((pages as u32).to_be_bytes());
@@ -447,7 +502,7 @@ fn erase_time(pages: usize, animated: bool) -> Duration {
     })
 }
 
-const RAW: u16 = 0;
+const RAW: u16 = 1;
 const PACKED: u16 = 3;
 
 /// A list of frames as the screen stores them: how many, then the last byte,
@@ -632,8 +687,8 @@ mod tests {
         };
         lcd(&bus).show(&state, true).unwrap();
         let sent = bus.take();
-        assert_eq!(sent[2][..9], [0xF3, M[0], M[1], M[2], M[3], 5, 1, 6, 7]);
-        assert_eq!(sent[3][..6], [0xE5, M[0], M[1], M[2], M[3], 10]);
+        assert_eq!(sent[4][..9], [0xF3, M[0], M[1], M[2], M[3], 5, 1, 6, 7]);
+        assert_eq!(sent[5][..6], [0xE5, M[0], M[1], M[2], M[3], 10]);
     }
 
     #[test]
@@ -645,27 +700,73 @@ mod tests {
             .upload(&Picture { delay: 0, frames }, &PACE)
             .unwrap();
         let sent = bus.take();
-        assert_eq!(sent.len(), 7 + 432 + 2);
+        assert_eq!(sent.len(), 5 + 432 + 3);
         assert_eq!(
             sent[0][..8],
             [0x66, M[0], M[1], M[2], M[3], 0xAB, 0xCD, 0xEF]
         );
-        // Not the mode that shows pictures: this one is erased first.
-        assert_eq!(sent[4][..6], [0xE5, M[0], M[1], M[2], M[3], 1]);
-        assert_eq!(sent[5][..6], [0xF2, M[0], M[1], M[2], M[3], 1]);
+        // The end only accepts the picture in the mode that shows pictures.
+        assert_eq!(sent[2][..6], [0xE5, M[0], M[1], M[2], M[3], 4]);
+        assert_eq!(sent[3][..6], [0xF2, M[0], M[1], M[2], M[3], 1]);
         assert_eq!(
-            sent[6][5..20],
-            [0x01, 0xF2, 0x58, 0x00, 1, 0, 0, 1, 0xB0, 0, 1, 100, 1, 0, 0]
+            sent[4][5..20],
+            [0x01, 0xF2, 0x58, 0x00, 1, 0, 0, 1, 0xB0, 0, 0, 0, 1, 0, 0]
         );
         assert_eq!(
-            sent[7][..12],
-            [1, 0, 0x0B, 0xA9, 1, 0, 0x40, 1, 0xAA, 0, 0, 0]
+            sent[5][..12],
+            [1, 0, 0x0B, 0xA9, 1, 0, 0x40, 1, 0xAA, 0, 1, 0]
         );
-        let pixels = sent[7..7 + 432].concat();
+        let pixels = sent[5..5 + 432].concat();
         assert_eq!(pixels[12..12 + FRAME], frame);
         assert!(pixels[12 + FRAME..].iter().all(|b| *b == 0xFF));
-        assert_eq!(sent[439][0], 0xD7);
-        assert_eq!(sent[440][..6], [0xF2, M[0], M[1], M[2], M[3], 2]);
+        assert_eq!(sent[437][0], 0xD7);
+        assert_eq!(sent[438][..6], [0xF2, M[0], M[1], M[2], M[3], 2]);
+        // Another mode, so that the picture is really drawn afterwards.
+        assert_eq!(sent[439][..6], [0xE5, M[0], M[1], M[2], M[3], 1]);
+    }
+
+    #[test]
+    fn readings_go_over_the_picture_when_wanted() {
+        let bus = FakeBus::default();
+        let mut lcd = lcd(&bus);
+        let mut state = ScreenState {
+            content: Content::Picture,
+            readings: vec![Reading::Temperature, Reading::Power],
+            color: Rgb::new(9, 8, 7),
+            ..Default::default()
+        };
+        lcd.show(&state, false).unwrap();
+        let sent = bus.take();
+        assert_eq!(sent[1][5..14], [1, 0, 0, 0, 0, 0, 0, 1, 5]);
+        for (page, kind) in sent[2..4].iter().zip([1, 2]) {
+            let expected = [kind, 9, 8, 7, 0, 0, 0, 0, 0, 146, 0, 64, 1];
+            assert_eq!((page[0], &page[5..18]), (0xEA, &expected[..]));
+        }
+        assert_eq!(sent[4][..6], [0xE5, M[0], M[1], M[2], M[3], 4]);
+        assert!(lcd.feed_every(&state).is_some());
+
+        state.over_picture = false;
+        lcd.show(&state, false).unwrap();
+        let sent = bus.take();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[0][5..13], [0; 8]);
+        assert_eq!((sent[1][17], sent[2][17]), (0, 0));
+        assert!(lcd.feed_every(&state).is_none());
+    }
+
+    #[test]
+    fn small_moves_are_not_sent() {
+        let old = Readings::from([(Reading::Temperature, 50), (Reading::Fan, 1500)]);
+        let with = |r, v| {
+            let mut new = old.clone();
+            new.insert(r, v);
+            new
+        };
+        assert!(!moved(&old, &with(Reading::Fan, 1540)));
+        assert!(moved(&old, &with(Reading::Fan, 1440)));
+        assert!(moved(&old, &with(Reading::Temperature, 51)));
+        assert!(moved(&old, &with(Reading::Power, 100)));
+        assert!(moved(&Readings::new(), &old));
     }
 
     #[test]
@@ -678,7 +779,7 @@ mod tests {
         lcd(&bus)
             .upload(&Picture { delay: 0, frames }, &PACE)
             .unwrap();
-        assert_eq!(bus.take().len(), 7 + 432 + 2);
+        assert_eq!(bus.take().len(), 5 + 432 + 3);
     }
 
     #[test]
@@ -704,12 +805,12 @@ mod tests {
             .upload(&Picture { delay: 900, frames }, &PACE)
             .unwrap();
         let sent = bus.take();
-        assert_eq!(sent[4][5], 6);
+        assert_eq!(sent[2][5], 6);
         // Two frames of two runs, the first one twice: 32 + 3 * 8 bytes
-        assert_eq!(sent[6][5..19], [0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 3, 255, 2, 0]);
-        assert_eq!(sent[7][..12], [3, 0, 39, 0, 0, 0, 0x40, 1, 0xAA, 0, 3, 0]);
+        assert_eq!(sent[4][5..19], [0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 3, 255, 2, 0]);
+        assert_eq!(sent[5][..12], [3, 0, 39, 0, 0, 0, 0x40, 1, 0xAA, 0, 3, 0]);
         // 54400 pixels do not fit in one part.
-        assert_eq!(sent[7][32..40], [0xFF, 0xFF, 1, 1, 0x81, 0xD4, 1, 1]);
+        assert_eq!(sent[5][32..40], [0xFF, 0xFF, 1, 1, 0x81, 0xD4, 1, 1]);
     }
 
     /// What the screen does with a packed frame.

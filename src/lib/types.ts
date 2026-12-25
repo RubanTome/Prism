@@ -78,6 +78,8 @@ export interface ScreenInfo {
   tinted: boolean;
   contents: ScreenContent[];
   can_turn_off: boolean;
+  /** Whether the screen can draw the readings over a picture. */
+  readings_on_picture: boolean;
   max_frames: number;
   /** Longest time each reading or each content can stay. */
   max_seconds: number;
@@ -97,6 +99,8 @@ export interface ScreenState {
   color: Rgb;
   turn: number;
   cycle: ScreenContent[];
+  /** Draws the readings over the picture. */
+  over_picture: boolean;
 }
 
 export interface ScreenStatus {
