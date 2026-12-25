@@ -1,6 +1,6 @@
 // The small screens of the devices: their settings, and what they show now.
 import type { Backend } from "./api";
-import { contents, drawMascot, drawReading, fromPixels, shownReadings } from "./screen-art";
+import { atOnce, contents, drawMascot, drawReading, fromPixels, shownReadings } from "./screen-art";
 import type { Reading, ScreenContent, ScreenState, ScreenStatus } from "./types";
 
 /** Every change is written to the disk, so a slider sends only some of them. */
@@ -87,6 +87,8 @@ class Screens {
     await this.#backend.setScreen(id, this.of(id)!.state);
   }
 
+  pick = () => this.#backend.pickPicture();
+
   async send(id: string, delay: number, turn: number, pixels: Uint8Array) {
     await this.#flush(id);
     await this.#backend.setScreenPicture(id, delay, turn, pixels);
@@ -126,7 +128,8 @@ class Screens {
       if (now && now !== status) return this.#play(now);
     } else if (!picture) [player.held, player.pixels] = [0, new Uint8Array()];
 
-    const chosen = shownReadings(status);
+    const all = shownReadings(status);
+    const chosen = atOnce(status) ? [...all].sort((a, b) => Number(a === "name") - Number(b === "name")).slice(0, 1) : all;
     const steps = list.flatMap((content): { content: ScreenContent; reading?: Reading }[] =>
       content === "readings" && chosen.length ? chosen.map((reading) => ({ content, reading })) : [{ content }],
     );

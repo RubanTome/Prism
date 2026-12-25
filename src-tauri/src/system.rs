@@ -4,14 +4,21 @@ use std::path::{Path, PathBuf};
 use windows::{
     core::{w, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM, WPARAM},
+        Foundation::{CloseHandle, ERROR_CANCELLED, HWND, LPARAM, WPARAM},
         System::{
+            Com::{
+                CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+            },
             LibraryLoader::GetModuleHandleW,
             SystemInformation::GetSystemDirectoryW,
             Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
         },
         UI::{
-            Shell::ShellExecuteW,
+            Shell::{
+                Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog, ShellExecuteW,
+                FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH,
+            },
             WindowsAndMessaging::{
                 LoadImageW, SendMessageW, ICON_BIG, IMAGE_ICON, LR_SHARED, SW_SHOWNORMAL,
                 WM_SETICON,
@@ -30,6 +37,44 @@ pub fn restart_for_memory() -> Result<(), String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let arguments = format!("{} {AFTER} {}", crate::memory::SETUP, std::process::id());
     start(&program, &arguments, true)
+}
+
+/// Lets the user choose a picture. Waits for them, so not for the main thread.
+pub fn pick_picture(owner: isize) -> Result<Option<PathBuf>, String> {
+    // SAFETY: COM is started for this thread, and stopped only after the last
+    // use of the dialog. Every text outlives the calls.
+    unsafe {
+        let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        started.ok().map_err(|e| e.message())?;
+        let picked = ask_for_picture(HWND(owner as *mut _));
+        CoUninitialize();
+        match picked {
+            Ok(path) => Ok(Some(path)),
+            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(None),
+            Err(e) => Err(e.message()),
+        }
+    }
+}
+
+/// # Safety
+/// COM must be started on this thread.
+unsafe fn ask_for_picture(owner: HWND) -> windows::core::Result<PathBuf> {
+    // What the page can decode.
+    let kinds = [COMDLG_FILTERSPEC {
+        pszName: w!("Images"),
+        pszSpec: w!("*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.avif"),
+    }];
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetFileTypes(&kinds)?;
+        dialog.SetOptions(dialog.GetOptions()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)?;
+        dialog.Show(Some(owner))?;
+        let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = name.to_hstring();
+        CoTaskMemFree(Some(name.0 as *const _));
+        Ok(PathBuf::from(path.to_os_string()))
+    }
 }
 
 /// Starts a program without waiting for it, with administrator rights if asked.

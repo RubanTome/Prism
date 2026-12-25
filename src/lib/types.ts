@@ -79,6 +79,8 @@ export interface ScreenInfo {
   contents: ScreenContent[];
   can_turn_off: boolean;
   max_frames: number;
+  /** Longest time each reading or each content can stay. */
+  max_seconds: number;
   /** Quarter turns of the picture that keep its shape. */
   turns: number[];
   /** Longest time of an upload, in seconds. */

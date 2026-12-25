@@ -280,6 +280,7 @@ fn main() -> ExitCode {
             scan_hardware,
             detect_devices,
             enable_memory,
+            screens::pick_picture,
             screens::get_screens,
             screens::set_screen,
             screens::set_screen_picture,

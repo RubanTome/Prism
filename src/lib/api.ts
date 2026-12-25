@@ -25,6 +25,8 @@ export interface Backend {
   onHomeChanged(handler: (status: HomeStatus) => void): void;
   screens(): Promise<ScreenStatus[]>;
   setScreen(id: string, state: ScreenState): Promise<void>;
+  /** The bytes of a file the user chooses, empty when they change their mind. */
+  pickPicture(): Promise<ArrayBuffer>;
   /** Keeps and sends a picture: RGB565 frames in a row, upright, then turned by quarters. */
   setScreenPicture(id: string, delay: number, turn: number, pixels: Uint8Array): Promise<void>;
   /** Sends the last picture again, after a failure. */
@@ -60,6 +62,7 @@ const tauri: Backend = {
   },
   screens: () => invoke("get_screens"),
   setScreen: (id, state) => invoke("set_screen", { id, state }),
+  pickPicture: () => invoke("pick_picture"),
   setScreenPicture: (screen, delay, turn, pixels) =>
     invoke("set_screen_picture", pixels, { headers: { screen, delay: String(delay), turn: String(turn) } }),
   sendScreenPicture: (id) => invoke("send_screen_picture", { id }),

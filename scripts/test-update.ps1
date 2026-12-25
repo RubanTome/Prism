@@ -53,6 +53,9 @@ try {
     Copy-Item $new "$new.good"
     Add-Content $new "x"
     Start-Process $app
+    # This computer runs it as an administrator, where a page cannot open files.
+    node scripts/test-picture-click.mjs
+    Confirm-Exit "a picture can be chosen"
     node scripts/test-update-click.mjs refused
     Confirm-Exit "a changed installer is refused"
     Confirm-That "nothing was installed" ((Get-Installed) -eq "0.0.1")
