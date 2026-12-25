@@ -52,6 +52,9 @@ const ATTEMPTS: usize = 3;
 /// it too, as with the software of the maker.
 const FEED: Duration = Duration::from_secs(2);
 
+/// The cooler has three speeds to go from one reading to the next.
+const MAX_SECONDS: u8 = 3;
+
 /// Order of the readings in the command.
 const ORDER: [Option<Reading>; 6] = [
     Some(Reading::Fan),
@@ -94,6 +97,7 @@ impl Lcd {
                 tinted: true,
                 contents: vec![Content::Readings, Content::Picture],
                 can_turn_off: false,
+                max_seconds: MAX_SECONDS,
                 max_frames: 1,
                 turns: vec![0, 1, 2, 3],
                 times: UploadTimes {
@@ -214,7 +218,16 @@ impl Screen for Lcd {
         cooler.send(&[APPLY])?;
         self.rest(PAUSE);
         if looks {
-            let mut command = [READINGS, 0, 0, 0, 0, 0, 0, state.seconds.clamp(1, 3)];
+            let mut command = [
+                READINGS,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                state.seconds.clamp(1, MAX_SECONDS),
+            ];
             let mut shown: Vec<Reading> = state.shown_readings(&self.info).collect();
             // The first looks have one place for both.
             if state.look < 3 && shown.contains(&Reading::Temperature) {

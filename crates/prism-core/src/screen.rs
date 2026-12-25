@@ -22,7 +22,6 @@ const NAP: Duration = Duration::from_millis(100);
 const SHOW_ATTEMPTS: usize = 3;
 const SHOW_RETRY: Duration = Duration::from_millis(1500);
 const MIN_SECONDS: u8 = 1;
-const MAX_SECONDS: u8 = 30;
 /// Delay and number of frames, before the pixels of a picture file.
 const HEADER: usize = 4;
 
@@ -71,6 +70,8 @@ pub struct ScreenInfo {
     pub contents: Vec<Content>,
     pub can_turn_off: bool,
     pub max_frames: usize,
+    /// Longest time each reading or each content can stay.
+    pub max_seconds: u8,
     /// Quarter turns of the picture that keep its shape.
     pub turns: Vec<u8>,
     /// How long an upload takes at most, so that the user knows it before.
@@ -127,7 +128,7 @@ impl Default for ScreenState {
 impl ScreenState {
     fn sanitized(mut self, info: &ScreenInfo) -> Self {
         self.look = self.look.min(info.looks.len().saturating_sub(1));
-        self.seconds = self.seconds.clamp(MIN_SECONDS, MAX_SECONDS);
+        self.seconds = self.seconds.clamp(MIN_SECONDS, info.max_seconds);
         if !info.contents.contains(&self.content) {
             self.content = Content::Readings;
         }
@@ -677,6 +678,7 @@ mod tests {
             contents: vec![Content::Readings, Content::Picture, Content::Cycle],
             can_turn_off: true,
             max_frames: 2,
+            max_seconds: 30,
             turns: vec![0, 1, 2, 3],
             times: UploadTimes {
                 picture: 1,

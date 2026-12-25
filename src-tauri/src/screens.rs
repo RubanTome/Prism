@@ -1,16 +1,17 @@
 //! What the window can do with the small screens of the devices.
 
-use crate::{lock, Prism};
+use crate::{lock, system, Prism};
 use prism_core::{Screen, ScreenState, ScreenStatus, Screens};
-use std::sync::Arc;
+use std::{fs, sync::Arc};
 use tauri::{
     ipc::{InvokeBody, Request, Response},
-    AppHandle, Emitter, Manager, State,
+    AppHandle, Emitter, Manager, State, WebviewWindow,
 };
 
 /// Sent to the window with a screen when anything about it changes.
 const EVENT: &str = "screen-changed";
 const FOLDER: &str = "screens";
+const LARGEST_FILE: u64 = 200 << 20;
 
 pub fn start(app: &AppHandle, screens: Vec<Box<dyn Screen>>) -> Screens {
     let handle = app.clone();
@@ -19,6 +20,24 @@ pub fn start(app: &AppHandle, screens: Vec<Box<dyn Screen>>) -> Screens {
     };
     let dir = app.path().app_config_dir().unwrap_or_default().join(FOLDER);
     Screens::start(screens, &dir, Arc::new(changed))
+}
+
+/// The bytes of a file the user chooses, empty when they change their mind.
+///
+/// The page cannot ask by itself: WebView2 opens no such window for a program
+/// with administrator rights, which the memory lights need.
+#[tauri::command]
+pub async fn pick_picture(window: WebviewWindow) -> Result<Response, String> {
+    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let read = move || match system::pick_picture(owner)? {
+        Some(path) if fs::metadata(&path).is_ok_and(|m| m.len() > LARGEST_FILE) => {
+            Err("the file is too large".into())
+        }
+        Some(path) => fs::read(path).map_err(|e| e.to_string()),
+        None => Ok(Vec::new()),
+    };
+    let bytes = tauri::async_runtime::spawn_blocking(read).await;
+    bytes.map_err(|e| e.to_string())?.map(Response::new)
 }
 
 #[tauri::command]

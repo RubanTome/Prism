@@ -208,6 +208,7 @@ impl Lcd {
                     Content::Cycle,
                 ],
                 can_turn_off: true,
+                max_seconds: 30,
                 max_frames: MAX_FRAMES,
                 turns: vec![0, 2],
                 // A page takes 23 ms on the bus and 12 ms to store.

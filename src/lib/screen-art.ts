@@ -31,7 +31,6 @@ export function fromPixels(pen: Pen, { width, height }: ScreenInfo, pixels: Uint
 
 /** What the user is preparing. Moves are in pixels of the screen. */
 export interface Draft {
-  file: File | null;
   zoom: number;
   x: number;
   y: number;
@@ -67,6 +66,16 @@ export function compose(pen: Pen, { width, height, round }: ScreenInfo, draft: D
   lines.forEach((line, i) => pen.fillText(line, width / 2, draft.textPlace * height + (i - (lines.length - 1) / 2) * letters * 1.15));
 }
 
+/** The type of a file from its first bytes: its name may be wrong. */
+function kind(bytes: Uint8Array): string {
+  const start = String.fromCharCode(...bytes.subarray(0, 12));
+  if (start.startsWith("GIF8")) return "image/gif";
+  if (start.startsWith("\xff\xd8")) return "image/jpeg";
+  if (start.startsWith("BM")) return "image/bmp";
+  if (start.startsWith("RIFF") && start.endsWith("WEBP")) return "image/webp";
+  return start.slice(4, 8) === "ftyp" ? "image/avif" : "image/png";
+}
+
 /** Pictures of a file, one at a time: a whole animation would take a lot of memory. */
 export class Pictures {
   /** Time each picture stays, in milliseconds. */
@@ -74,34 +83,25 @@ export class Pictures {
   private constructor(
     readonly count: number,
     readonly size: [number, number],
-    private readonly get: (i: number) => Promise<{ image: CanvasImageSource; close(): void; time: number }>,
+    private readonly get: (i: number) => Promise<{ image: VideoFrame; close(): void; time: number }>,
     readonly close: () => void,
   ) {}
 
-  static async open(file: File): Promise<Pictures> {
-    if ("ImageDecoder" in window && (await ImageDecoder.isTypeSupported(file.type))) {
-      const decoder = new ImageDecoder({ data: await file.arrayBuffer(), type: file.type });
-      // The number of images is only known once both are done.
-      await Promise.all([decoder.tracks.ready, decoder.completed]);
-      const count = decoder.tracks.selectedTrack?.frameCount ?? 1;
-      const get = async (frameIndex: number) => {
-        const { image } = await decoder.decode({ frameIndex });
-        return { image, close: () => image.close(), time: (image.duration ?? 100_000) / 1000 };
-      };
-      const first = await get(0);
-      const size: [number, number] = [first.image.displayWidth, first.image.displayHeight];
-      first.close();
-      const pictures = new Pictures(count, size, get, () => decoder.close());
-      pictures.delay = first.time;
-      return pictures;
-    }
-    // Formats the decoder does not know, such as SVG
-    const image = new Image();
-    const url = URL.createObjectURL(file);
-    image.src = url;
-    await image.decode().finally(() => URL.revokeObjectURL(url));
-    const size: [number, number] = [image.naturalWidth || 320, image.naturalHeight || 320];
-    return new Pictures(1, size, async () => ({ image, close: () => {}, time: 100 }), () => {});
+  static async open(data: ArrayBuffer): Promise<Pictures> {
+    const decoder = new ImageDecoder({ data, type: kind(new Uint8Array(data)) });
+    // The number of images is only known once both are done.
+    await Promise.all([decoder.tracks.ready, decoder.completed]);
+    const count = decoder.tracks.selectedTrack?.frameCount ?? 1;
+    const get = async (frameIndex: number) => {
+      const { image } = await decoder.decode({ frameIndex });
+      return { image, close: () => image.close(), time: (image.duration ?? 100_000) / 1000 };
+    };
+    const first = await get(0);
+    const size: [number, number] = [first.image.displayWidth, first.image.displayHeight];
+    first.close();
+    const pictures = new Pictures(count, size, get, () => decoder.close());
+    pictures.delay = first.time;
+    return pictures;
   }
 
   async use(i: number, draw: (image: CanvasImageSource) => void) {
@@ -129,6 +129,9 @@ const accents: Rgb[] = [[255, 122, 26], [61, 155, 255], [61, 220, 132]];
 /** The readings the current look can show, among those chosen. */
 export const shownReadings = ({ info, state }: ScreenStatus) => (info.looks[state.look] ?? []).filter((r) => state.readings.includes(r));
 
+/** The first looks of the cooler show everything at once. The others go from one reading to the next. */
+export const atOnce = ({ info, state }: ScreenStatus) => info.round && state.look < 3;
+
 /** What the screen shows. A picture that did not arrive whole is never shown. */
 export function contents({ state, picture, progress }: ScreenStatus): ScreenContent[] {
   const ready = !!picture && (picture.sent || progress !== null);
@@ -137,7 +140,8 @@ export function contents({ state, picture, progress }: ScreenStatus): ScreenCont
 }
 
 /** Not the drawings of the maker, which are not ours: the same readings, drawn by Prism. */
-export function drawReading(pen: Pen, { info, state, readings }: ScreenStatus, reading: Reading | undefined) {
+export function drawReading(pen: Pen, status: ScreenStatus, reading: Reading | undefined) {
+  const { info, state, readings } = status;
   const { width, height, round } = info;
   const [x, y] = [width / 2, height / 2];
   const accent = css(info.tinted ? state.color : accents[state.look % accents.length]);
@@ -159,7 +163,7 @@ export function drawReading(pen: Pen, { info, state, readings }: ScreenStatus, r
   pen.textBaseline = "middle";
   const text = reading === "name" ? "CPU" : value === undefined ? "" : String(value);
   pen.font = `600 ${round ? 26 : 22}px "Mona Sans Variable", "Segoe UI", sans-serif`;
-  pen.fillText(readingName(reading), x, text ? y - 56 : y - 12);
+  pen.fillText(atOnce(status) && state.readings.includes("name") ? "CPU" : readingName(reading), x, text ? y - 56 : y - 12);
   pen.fillStyle = "#fff";
   if (text) {
     pen.font = `700 76px "Mona Sans Variable", "Segoe UI", sans-serif`;

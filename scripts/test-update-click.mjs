@@ -1,42 +1,10 @@
 // Clicks "Update" in a running Prism, as a user would, then waits for one outcome:
 // "refused" when Prism must say no, "accepted" when it must close to install.
 // The window of Prism must accept --remote-debugging-port=9222.
+import { connect, until } from "./window.mjs";
+
 const [expected] = process.argv.slice(2);
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function until(what, seconds, attempt) {
-  for (const end = Date.now() + seconds * 1000; Date.now() < end; await pause(300)) {
-    const result = await attempt().catch(() => undefined);
-    if (result) return result;
-  }
-  throw new Error(`Timed out: ${what}`);
-}
-
-const page = await until("the window", 60, async () => {
-  const pages = await (await fetch("http://127.0.0.1:9222/json")).json();
-  return pages.find((p) => p.type === "page");
-});
-const socket = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((resolve, reject) => {
-  socket.onopen = resolve;
-  socket.onerror = reject;
-});
-let closed = false;
-socket.onclose = () => (closed = true);
-
-const waiting = new Map();
-socket.onmessage = ({ data }) => {
-  const { id, result } = JSON.parse(data);
-  waiting.get(id)?.(result.result.value);
-  waiting.delete(id);
-};
-let id = 0;
-const run = (expression) =>
-  new Promise((resolve, reject) => {
-    waiting.set(++id, resolve);
-    setTimeout(() => reject(new Error("no answer")), 2000);
-    socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression } }));
-  });
+const { run, closed } = await connect();
 
 const notice = () => run(`document.querySelector(".notice")?.innerText`);
 console.log("shown:", await until("the notice", 60, notice));
@@ -49,7 +17,7 @@ if (expected === "refused") {
   });
   console.log("shown:", text);
 } else {
-  await until("Prism to close", 60, async () => closed);
+  await until("Prism to close", 60, async () => closed());
   console.log("Prism closed to install the update");
 }
 process.exit(0);

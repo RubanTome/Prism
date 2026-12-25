@@ -92,6 +92,7 @@ fn screens() -> Vec<Box<dyn Screen>> {
         tinted: false,
         contents: every.into(),
         can_turn_off: true,
+        max_seconds: 30,
         max_frames: 60,
         turns: vec![0, 2],
         times: UploadTimes {
@@ -114,6 +115,7 @@ fn screens() -> Vec<Box<dyn Screen>> {
         tinted: true,
         contents: every[..2].into(),
         can_turn_off: false,
+        max_seconds: 3,
         max_frames: 1,
         turns: vec![0, 1, 2, 3],
         times: UploadTimes {

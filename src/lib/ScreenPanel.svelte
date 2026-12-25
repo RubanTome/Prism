@@ -2,30 +2,30 @@
   import { fromHex, toHex } from "./color";
   import ColorField from "./ColorField.svelte";
   import { language, t } from "./i18n";
-  import { compose, Pictures, readingName, shownReadings, toPixels, type Draft } from "./screen-art";
+  import { atOnce, compose, Pictures, readingName, shownReadings, toPixels, type Draft } from "./screen-art";
   import { screens } from "./screens.svelte";
   import type { Reading, Rgb, ScreenContent, ScreenStatus } from "./types";
 
   const { status }: { status: ScreenStatus } = $props();
 
   const MAX_ZOOM = 4;
-  const MAX_SECONDS = 30;
   /** An animation starts with few images: each one takes many seconds to send. */
   const USUAL_FRAMES = 12;
   const names: Record<ScreenContent, string> = { readings: t.showReadings, picture: t.showPicture, mascot: t.showMascot, cycle: t.showCycle };
+  const about: Record<ScreenContent, string> = { readings: t.aboutReadings, picture: t.aboutPicture, mascot: t.aboutMascot, cycle: t.aboutCycle };
 
   const info = $derived(status.info);
   const shown = $derived(status.state);
   const known = $derived(info.looks[shown.look] ?? []);
   const uses = (content: ScreenContent) => shown.content === content || (shown.content === "cycle" && shown.cycle.includes(content));
-  const changing = $derived(shown.content === "cycle" || (shown.content === "readings" && shownReadings(status).length > 1));
+  const changing = $derived(shown.content === "cycle" || (shown.content === "readings" && !atOnce(status) && shownReadings(status).length > 1));
 
   const changed = <T,>(list: T[], one: T, wanted: boolean) => (wanted ? [...list.filter((v) => v !== one), one] : list.filter((v) => v !== one));
   function toggleReading(reading: Reading, wanted: boolean) {
     let readings = changed(shown.readings, reading, wanted);
     // The first looks of the cooler have one place for both.
     const other = ({ temperature: "clock", clock: "temperature" } as Partial<Record<Reading, Reading>>)[reading];
-    if (wanted && other && info.round && shown.look < 3) readings = changed(readings, other, false);
+    if (wanted && other && atOnce(status)) readings = changed(readings, other, false);
     screens.edit(info.id, { readings });
   }
   function toggleCycle(content: ScreenContent, wanted: boolean) {
@@ -36,7 +36,7 @@
 
   // ---- The picture being prepared ----
 
-  const blank: Draft = { file: null, zoom: 1, x: 0, y: 0, text: "", textColor: [255, 255, 255], textSize: 0.2, textPlace: 0.5, back: [0, 0, 0] };
+  const blank: Draft = { zoom: 1, x: 0, y: 0, text: "", textColor: [255, 255, 255], textSize: 0.2, textPlace: 0.5, back: [0, 0, 0] };
   let draft = $state<Draft>({ ...blank });
   let editing = $state(false);
   let pictures = $state.raw<Pictures | null>(null);
@@ -45,6 +45,7 @@
   let turn = $state(0);
   let bad = $state(false);
   let busy = $state(false);
+  let picking = $state(false);
 
   const animated = $derived(frames > 1);
   const most = $derived(Math.min(pictures?.count ?? 1, info.max_frames));
@@ -66,13 +67,13 @@
   }
   $effect(() => leave);
 
-  async function choose(event: Event & { currentTarget: HTMLInputElement }) {
-    const file = event.currentTarget.files?.[0];
-    // The same file can be chosen again.
-    event.currentTarget.value = "";
-    if (!file) return;
-    if (!editing) edit();
+  async function choose() {
+    if (picking) return;
+    picking = true;
     try {
+      const file = await screens.pick();
+      if (!file.byteLength) return;
+      if (!editing) edit();
       const next = await Pictures.open(file);
       const small = new OffscreenCanvas(...fit(next.size));
       await next.use(0, (image) => small.getContext("2d")!.drawImage(image, 0, 0, small.width, small.height));
@@ -81,10 +82,13 @@
       first?.close();
       [pictures, first, bad] = [next, bitmap, false];
       frames = Math.min(next.count, info.max_frames, USUAL_FRAMES);
-      draft = { ...draft, file, zoom: 1, x: 0, y: 0 };
+      draft = { ...draft, zoom: 1, x: 0, y: 0 };
     } catch (error) {
       console.error(error);
+      if (!editing) edit();
       bad = true;
+    } finally {
+      picking = false;
     }
   }
 
@@ -157,10 +161,6 @@
   </label>
 {/snippet}
 
-{#snippet chooser(name: string)}
-  <label class="button"><input type="file" accept="image/*" onchange={choose} />{name}</label>
-{/snippet}
-
 <canvas
   class={{ round: info.round, movable: editing && pictures }}
   width={info.width}
@@ -185,10 +185,9 @@
 {/if}
 
 {#if editing}
-  {#if pictures}<p class="hint">{t.dragPicture}</p>{/if}
   {#if bad}<p class="hint" role="alert">{t.badPicture}</p>{/if}
-  <div class="row">{@render chooser(t.choosePicture)}</div>
   {#if pictures}
+    <p class="hint">{t.dragPicture}{#if pictures.count > 1 && info.max_frames === 1}<br />{t.stillPicture}{/if}</p>
     {@render slider(t.pictureSize, `${Math.round(draft.zoom * 100)} %`, draft.zoom, 1, MAX_ZOOM, 0.01, (zoom) => {
       const part = zoom / draft.zoom;
       draft = moved({ ...draft, zoom, x: draft.x * part, y: draft.y * part });
@@ -201,18 +200,22 @@
     {@render slider(t.textPlace, `${Math.round((1 - draft.textPlace) * 100)} %`, 1 - draft.textPlace, 0.05, 0.95, 0.01, (v) => (draft.textPlace = 1 - v))}
     <label class="pick">{t.textColor}<input type="color" value={toHex(draft.textColor)} oninput={(e) => color(e.currentTarget.value, (c) => (draft.textColor = c))} /></label>
   {/if}
-  <label class="pick">{t.backColor}<input type="color" value={toHex(draft.back)} oninput={(e) => color(e.currentTarget.value, (c) => (draft.back = c))} /></label>
-  <label class="pick">
-    {t.turned}
-    <select value={turn} onchange={(e) => (turn = Number(e.currentTarget.value))}>
-      {#each info.turns as quarter (quarter)}<option value={quarter}>{quarter * 90}°</option>{/each}
-    </select>
-  </label>
-  <p class="hint">{t.sendTime.replace("{time}", time)}</p>
+  <details>
+    <summary>{t.moreOptions}</summary>
+    <label class="pick">{t.backColor}<input type="color" value={toHex(draft.back)} oninput={(e) => color(e.currentTarget.value, (c) => (draft.back = c))} /></label>
+    <label class="pick">
+      {t.turned}
+      <select value={turn} onchange={(e) => (turn = Number(e.currentTarget.value))}>
+        {#each info.turns as quarter (quarter)}<option value={quarter}>{quarter * 90}°</option>{/each}
+      </select>
+    </label>
+  </details>
   <div class="row">
-    <button class="button" disabled={busy || (!pictures && !draft.text.trim())} onclick={send}>{t.send}</button>
+    {#if pictures || draft.text.trim()}<button class="button" disabled={busy} onclick={send}>{t.send}</button>{/if}
+    <button class="button quiet" disabled={picking} onclick={choose}>{pictures ? t.otherPicture : t.choosePicture}</button>
     <button class="button quiet" onclick={leave}>{t.cancel}</button>
   </div>
+  {#if pictures || draft.text.trim()}<p class="hint">{t.sendTime.replace("{time}", time)}</p>{/if}
 {:else}
   {#if !status.configured}<p class="hint">{t.screenUntouched}</p>{/if}
   {#if info.can_turn_off}
@@ -222,60 +225,74 @@
     </label>
   {/if}
 
-  <div class="sources" role="radiogroup" aria-label={t.shows}>
-    {#each info.contents as content (content)}
-      <label class={{ active: shown.content === content }}>
-        <input
-          type="radio"
-          name="content"
-          checked={shown.content === content}
-          onchange={() => {
-            screens.edit(info.id, { content });
-            if (content === "picture" && !status.picture) edit();
-          }}
-        />
-        {names[content]}
-      </label>
-    {/each}
-  </div>
-
-  {#if shown.content === "cycle"}
-    <div class="checks">
-      {#each info.contents.filter((c) => c !== "cycle") as content (content)}
-        <label><input type="checkbox" checked={shown.cycle.includes(content)} onchange={(e) => {
-          toggleCycle(content, e.currentTarget.checked);
-          e.currentTarget.checked = status.state.cycle.includes(content);
-        }} />{names[content]}</label>
+  <section>
+    <h3>{t.shows}</h3>
+    <div class="contents" role="radiogroup" aria-label={t.shows}>
+      {#each info.contents as content (content)}
+        <label class={{ active: shown.content === content }}>
+          <input type="radio" name="content" checked={shown.content === content} onchange={() => screens.edit(info.id, { content })} />
+          <b>{names[content]}</b>
+          <span>{about[content]}</span>
+        </label>
       {/each}
     </div>
+  </section>
+
+  {#if shown.content === "cycle"}
+    <section>
+      <h3>{t.toCycle}</h3>
+      <div class="checks">
+        {#each info.contents.filter((c) => c !== "cycle") as content (content)}
+          <label><input type="checkbox" checked={shown.cycle.includes(content)} onchange={(e) => {
+            toggleCycle(content, e.currentTarget.checked);
+            e.currentTarget.checked = status.state.cycle.includes(content);
+          }} />{names[content]}</label>
+        {/each}
+      </div>
+    </section>
   {/if}
 
-  {#if uses("picture")}
-    <div class="row">
-      <button class="button" onclick={edit}>{status.picture ? t.otherPicture : t.choosePicture}</button>
-      {#if status.picture && status.progress === null}<button class="button quiet" onclick={() => screens.forget(info.id)}>{t.dropPicture}</button>{/if}
-    </div>
+  {#if uses("picture") && status.progress === null}
+    <section>
+      {#if shown.content === "cycle"}<h3>{t.showPicture}</h3>{/if}
+      {#if !status.picture && shown.content === "picture"}<p class="hint">{t.noPicture}</p>{/if}
+      <div class="row">
+        <button class="button" disabled={picking} onclick={choose}>{status.picture ? t.otherPicture : t.choosePicture}</button>
+        <button class="button quiet" onclick={edit}>{t.writeText}</button>
+        {#if status.picture}<button class="button quiet" onclick={() => screens.forget(info.id)}>{t.dropPicture}</button>{/if}
+      </div>
+    </section>
   {/if}
 
   {#if uses("readings")}
-    <div class="sources" role="radiogroup" aria-label={t.look}>
-      {#each info.looks as _, i (i)}
-        <label class={{ active: shown.look === i }}><input type="radio" name="look" checked={shown.look === i} onchange={() => screens.edit(info.id, { look: i })} />{t.look} {i + 1}</label>
-      {/each}
-    </div>
-    <div class="checks">
-      {#each known as reading (reading)}
-        <label><input type="checkbox" checked={shown.readings.includes(reading)} onchange={(e) => toggleReading(reading, e.currentTarget.checked)} />{readingName(reading)}</label>
-      {/each}
-    </div>
-    {#if !shownReadings(status).length}<p class="hint">{t.noReading}</p>{/if}
-    {#if info.round}<p class="hint">{known.includes("temperature") ? t.coolerFans : t.noTemperature}</p>{/if}
-    {#if info.tinted}<ColorField value={shown.color} onchange={(next) => screens.edit(info.id, { color: next })} />{/if}
+    <section>
+      <h3>{t.look}</h3>
+      <div class="sources" role="radiogroup" aria-label={t.look}>
+        {#each info.looks as _, i (i)}
+          <label class={{ active: shown.look === i }}><input type="radio" name="look" checked={shown.look === i} onchange={() => screens.edit(info.id, { look: i })} />{i + 1}</label>
+        {/each}
+      </div>
+    </section>
+    <section>
+      <h3>{t.toShow}</h3>
+      <div class="checks">
+        {#each known as reading (reading)}
+          <label><input type="checkbox" checked={shown.readings.includes(reading)} onchange={(e) => toggleReading(reading, e.currentTarget.checked)} />{readingName(reading)}</label>
+        {/each}
+      </div>
+      {#if !shownReadings(status).length}<p class="hint">{t.noReading}</p>{/if}
+      {#if info.round}<p class="hint">{known.includes("temperature") ? t.coolerFans : t.noTemperature}</p>{/if}
+    </section>
   {/if}
 
   {#if changing}
-    {@render slider(t.everySeconds, `${shown.seconds} s`, shown.seconds, 1, MAX_SECONDS, 1, (v) => screens.edit(info.id, { seconds: v }))}
+    <section>
+      {@render slider(t.everySeconds, `${Math.min(shown.seconds, info.max_seconds)} s`, Math.min(shown.seconds, info.max_seconds), 1, info.max_seconds, 1, (v) => screens.edit(info.id, { seconds: v }))}
+      <p class="hint">{t.oneByOne}</p>
+    </section>
   {/if}
+
+  {#if uses("readings") && info.tinted}<ColorField value={shown.color} onchange={(next) => screens.edit(info.id, { color: next })} />{/if}
 {/if}
 
 <style>
@@ -325,7 +342,6 @@
     gap: 8px;
   }
   .button {
-    position: relative;
     display: inline-flex;
     align-items: center;
     height: 34px;
@@ -340,20 +356,64 @@
     opacity: 0.5;
     cursor: default;
   }
-  .button:has(:focus-visible) {
-    outline: 2px solid var(--ink);
-    outline-offset: 2px;
-  }
-  .button input {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    opacity: 0;
-    pointer-events: none;
-  }
   .quiet {
     color: var(--ink);
     background: rgb(255 255 255 / 0.12);
+  }
+  section {
+    display: grid;
+    gap: 10px;
+  }
+  h3 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-soft);
+  }
+  .contents {
+    display: grid;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 18px;
+    background: rgb(10 14 20 / 0.35);
+  }
+  .contents label {
+    display: grid;
+    gap: 1px;
+    padding: 8px 12px;
+    border-radius: 14px;
+    cursor: pointer;
+  }
+  .contents b {
+    font-weight: 600;
+  }
+  .contents span {
+    font-size: 12.5px;
+    line-height: 1.3;
+    color: var(--ink-soft);
+  }
+  .contents .active {
+    background: rgb(255 255 255 / 0.17);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3);
+  }
+  .contents label:has(:focus-visible) {
+    outline: 2px solid var(--ink);
+  }
+  .contents input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  details[open] {
+    display: grid;
+    gap: 10px;
+  }
+  details > .pick {
+    margin-top: 10px;
+  }
+  summary {
+    font-weight: 540;
+    cursor: pointer;
   }
   .checks {
     display: grid;
