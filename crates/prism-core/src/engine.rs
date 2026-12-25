@@ -454,10 +454,13 @@ fn run(
         let animated = render(&mut slots, &state, shared_phase, elapsed, &sound, frames);
 
         let first = if animated {
-            match commands.recv_timeout(FRAME.saturating_sub(now.elapsed())) {
+            // Waiting for a command with a limit is only precise to 16 ms on
+            // Windows, which gave 22 frames a second. Sleeping is precise.
+            std::thread::sleep(FRAME.saturating_sub(now.elapsed()));
+            match commands.try_recv() {
                 Ok(command) => Some(command),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => return,
             }
         } else {
             match commands.recv() {
@@ -781,6 +784,36 @@ mod tests {
             },
         );
         assert!(engine.frames().newer_than(second, long).is_some());
+    }
+
+    #[test]
+    fn animations_keep_their_pace() {
+        let (device, _) = probe("a");
+        let lighting = Lighting {
+            effect: Effect::Spectrum,
+            source: Some(crate::Source::Rainbow),
+            speed: 1.0,
+            ..solid(Rgb::BLACK)
+        };
+        let engine = Engine::start(
+            vec![device],
+            LightingState {
+                shared: lighting,
+                ..Default::default()
+            },
+        );
+        let frames = engine.frames();
+        let long = Duration::from_secs(5);
+        let (mut seen, _) = frames.newer_than(0, long).unwrap();
+        let mut gaps = Vec::new();
+        for _ in 0..31 {
+            let start = Instant::now();
+            (seen, _) = frames.newer_than(seen, long).unwrap();
+            gaps.push(start.elapsed());
+        }
+        // The median, because a busy computer may delay a few of them.
+        gaps.sort();
+        assert!(gaps[15] < FRAME + Duration::from_millis(7), "{gaps:?}");
     }
 
     #[test]
