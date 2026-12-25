@@ -36,14 +36,18 @@ export interface Draft {
   y: number;
   text: string;
   textColor: Rgb;
-  /** Height of the letters, and where they are, as parts of the screen. */
+  font: string;
+  /** Height of the letters, and where their middle is, as parts of the screen. */
   textSize: number;
-  textPlace: number;
+  textPlace: [number, number];
   back: Rgb;
 }
 
-/** Draws the picture so that it covers the screen, then the text. */
-export function compose(pen: Pen, { width, height, round }: ScreenInfo, draft: Draft, image: CanvasImageSource | null, size: [number, number]) {
+/** Fonts of Windows, after the one of Prism. */
+export const fonts = ["Mona Sans Variable", "Segoe UI", "Bahnschrift", "Impact", "Consolas", "Georgia", "Segoe Print"];
+
+/** Draws the picture so that it covers the screen, then the text. Gives the size of the text. */
+export function compose(pen: Pen, { width, height, round }: ScreenInfo, draft: Draft, image: CanvasImageSource | null, size: [number, number]): [number, number] {
   pen.fillStyle = css(draft.back);
   pen.fillRect(0, 0, width, height);
   if (image) {
@@ -53,17 +57,20 @@ export function compose(pen: Pen, { width, height, round }: ScreenInfo, draft: D
     pen.drawImage(image, (width - w) / 2 + draft.x, (height - h) / 2 + draft.y, w, h);
   }
   const lines = draft.text.split("\n").filter((line) => line.trim());
-  if (!lines.length) return;
+  if (!lines.length) return [0, 0];
   let letters = draft.textSize * height;
-  const font = () => (pen.font = `700 ${letters}px "Mona Sans Variable", "Segoe UI", sans-serif`);
+  const font = () => (pen.font = `700 ${letters}px "${draft.font}", "Segoe UI", sans-serif`);
   font();
   const widest = Math.max(...lines.map((line) => pen.measureText(line).width));
-  letters *= Math.min(1, (width * (round ? 0.82 : 0.94)) / widest);
+  const part = Math.min(1, (width * (round ? 0.82 : 0.94)) / widest);
+  letters *= part;
   font();
   pen.textAlign = "center";
   pen.textBaseline = "middle";
   pen.fillStyle = css(draft.textColor);
-  lines.forEach((line, i) => pen.fillText(line, width / 2, draft.textPlace * height + (i - (lines.length - 1) / 2) * letters * 1.15));
+  const [x, y] = [draft.textPlace[0] * width, draft.textPlace[1] * height];
+  lines.forEach((line, i) => pen.fillText(line, x, y + (i - (lines.length - 1) / 2) * letters * 1.15));
+  return [widest * part, lines.length * letters * 1.15];
 }
 
 /** The type of a file from its first bytes: its name may be wrong. */
@@ -173,19 +180,20 @@ export function drawReading(pen: Pen, status: ScreenStatus, reading: Reading | u
   pen.fillText(units[reading], x, text ? y + 58 : y + 24);
 }
 
-/** Where the card writes a reading over a picture: see OVERLAY_PLACE in gigabyte_lcd.rs. */
+/** As the card writes a reading over a picture. */
 export function drawOver(pen: Pen, { state, readings }: ScreenStatus, reading: Reading) {
+  const [x, y] = state.place;
   pen.textAlign = "left";
   pen.textBaseline = "top";
   pen.fillStyle = css(state.color);
   pen.font = `600 20px "Mona Sans Variable", "Segoe UI", sans-serif`;
-  pen.fillText(readingName(reading), 146, 64);
+  pen.fillText(readingName(reading), x, y);
   pen.font = `700 54px "Mona Sans Variable", "Segoe UI", sans-serif`;
   const value = String(readings[reading] ?? "–");
-  pen.fillText(value, 146, 92);
-  const after = 154 + pen.measureText(value).width;
+  pen.fillText(value, x, y + 28);
+  const after = x + 8 + pen.measureText(value).width;
   pen.font = `600 20px "Mona Sans Variable", "Segoe UI", sans-serif`;
-  pen.fillText(units[reading], after, 120);
+  pen.fillText(units[reading], after, y + 56);
 }
 
 /** Stands for the character of the maker. */

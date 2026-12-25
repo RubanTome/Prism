@@ -17,8 +17,12 @@ use windows::{
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
             },
             LibraryLoader::GetModuleHandleW,
+            Memory::{HeapOptimizeResources, HeapSetInformation},
             SystemInformation::GetSystemDirectoryW,
-            Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+            Threading::{
+                GetCurrentProcess, OpenProcess, SetProcessWorkingSetSize, WaitForSingleObject,
+                PROCESS_SYNCHRONIZE,
+            },
         },
         UI::{
             Shell::{
@@ -38,6 +42,24 @@ const PICK: &str = "--pick-picture";
 /// Followed by the id of the process the new one replaces.
 const AFTER: &str = "--after";
 const LONGEST_EXIT_MS: u32 = 10_000;
+
+/// Gives back what the window and the search for devices needed. Windows would
+/// only take it when other programs run out of memory.
+pub fn give_memory_back() {
+    // HEAP_OPTIMIZE_RESOURCES_INFORMATION: its version, then no option
+    let all = [1u32, 0];
+    // SAFETY: `all` outlives the call. What is still used comes back by
+    // itself when it is read.
+    unsafe {
+        let _ = HeapSetInformation(
+            None,
+            HeapOptimizeResources,
+            Some((&raw const all).cast()),
+            size_of_val(&all),
+        );
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
 
 /// Starts Prism again with administrator rights, to set up the memory lights.
 /// Windows asks the user first, and an error means they refused.

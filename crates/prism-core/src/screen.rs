@@ -69,8 +69,9 @@ pub struct ScreenInfo {
     pub tinted: bool,
     pub contents: Vec<Content>,
     pub can_turn_off: bool,
-    /// Whether the screen can draw the readings over a picture.
-    pub readings_on_picture: bool,
+    /// The furthest place, from the top left, where the screen can write the
+    /// readings over a picture. Missing when it cannot write them at all.
+    pub readings_on_picture: Option<[u8; 2]>,
     pub max_frames: usize,
     /// Longest time each reading or each content can stay.
     pub max_seconds: u8,
@@ -112,6 +113,8 @@ pub struct ScreenState {
     pub cycle: Vec<Content>,
     /// Draws the readings over the picture.
     pub over_picture: bool,
+    /// Where they start, in pixels from the top left.
+    pub place: [u8; 2],
 }
 
 impl Default for ScreenState {
@@ -126,6 +129,7 @@ impl Default for ScreenState {
             turn: 0,
             cycle: vec![Content::Readings, Content::Picture],
             over_picture: true,
+            place: [146, 64],
         }
     }
 }
@@ -141,7 +145,10 @@ impl ScreenState {
             self.turn = 0;
         }
         self.on |= !info.can_turn_off;
-        self.over_picture &= info.readings_on_picture;
+        match info.readings_on_picture {
+            Some([x, y]) => self.place = [self.place[0].min(x), self.place[1].min(y)],
+            None => self.over_picture = false,
+        }
         self.cycle
             .retain(|c| *c != Content::Cycle && info.contents.contains(c));
         self
@@ -685,7 +692,7 @@ mod tests {
             tinted: true,
             contents: vec![Content::Readings, Content::Picture, Content::Cycle],
             can_turn_off: true,
-            readings_on_picture: true,
+            readings_on_picture: Some([160, 98]),
             max_frames: 2,
             max_seconds: 30,
             turns: vec![0, 1, 2, 3],

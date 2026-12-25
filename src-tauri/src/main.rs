@@ -36,6 +36,9 @@ const STATE_EVENT: &str = "lighting-changed";
 /// Longest wait for new colours, so that a closed window is not waited for forever.
 const FRAME_PATIENCE: Duration = Duration::from_secs(20);
 
+/// The parts of a closed window leave the memory one after the other.
+const WINDOW_LEAVES: Duration = Duration::from_secs(3);
+
 struct Prism {
     /// None only while devices are being searched for again.
     engine: Mutex<Option<Engine>>,
@@ -311,7 +314,13 @@ fn main() -> ExitCode {
             // No exit code means the last window closed: keep the lights running.
             RunEvent::ExitRequested {
                 code: None, api, ..
-            } => api.prevent_exit(),
+            } => {
+                api.prevent_exit();
+                std::thread::spawn(|| {
+                    std::thread::sleep(WINDOW_LEAVES);
+                    system::give_memory_back();
+                });
+            }
             RunEvent::Exit => {
                 let prism = app.state::<Prism>();
                 *lock(&prism.screens) = None;

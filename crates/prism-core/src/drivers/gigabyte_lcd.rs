@@ -70,9 +70,9 @@ const ORDER: [Option<Reading>; 8] = [
     Some(Reading::Power),
 ];
 
-/// Where the values start over a picture: their name, then the number below it,
-/// up to the right edge. Lower, they would leave the screen.
-const OVERLAY_PLACE: [u16; 2] = [146, 64];
+/// The furthest place where the values fit over a picture: their name, then the
+/// number below it, take up to 160 by 72 pixels.
+const LAST_PLACE: [u8; 2] = [160, 98];
 
 /// The values are read this often. A transfer keeps a processor core busy for
 /// 23 ms, so they are only sent when they moved, or got old.
@@ -194,8 +194,11 @@ struct Lcd {
     info: ScreenInfo,
     bus: Box<dyn Bus>,
     gpu: Option<Arc<Mutex<nvapi::Gpu>>>,
-    /// Loaded while a value needs it.
+    /// Loaded while a value needs it, which only happens with old drivers.
     nvml: Option<Nvml>,
+    /// What the card may use, in milliwatts, or 0 when nothing tells it. The
+    /// driver of the lights only gives the power as a part of it.
+    power_limit: Option<u32>,
     /// The last page sent for each command, so that only changes are sent.
     /// The overlay has one for each kind of picture.
     sent: BTreeMap<(u8, u8), Page>,
@@ -225,7 +228,7 @@ impl Lcd {
                     Content::Cycle,
                 ],
                 can_turn_off: true,
-                readings_on_picture: true,
+                readings_on_picture: Some(LAST_PLACE),
                 max_seconds: 30,
                 max_frames: MAX_FRAMES,
                 turns: vec![0, 2],
@@ -239,6 +242,7 @@ impl Lcd {
             bus,
             gpu,
             nvml: None,
+            power_limit: None,
             sent: BTreeMap::new(),
             live: Vec::new(),
             fed: Readings::new(),
@@ -306,9 +310,9 @@ impl Lcd {
         self.bus.write(&command(CANCEL, &[0xAB, 0xCD, 0xEF]))?;
         pace.wait(COMMAND)?;
         send(command(POWER, &[ON]))?;
-        // The end of the upload accepts the picture only if this mode is the
-        // current one, or the screen stays empty. The start stops the drawing:
-        // it follows at once, because the old picture may be damaged.
+        // The end of the upload goes back to the mode of its start. The start
+        // stops the drawing: it follows at once, because the old picture may be
+        // damaged.
         let mode = if animated {
             ANIMATION_MODE
         } else {
@@ -367,12 +371,15 @@ impl Screen for Lcd {
             self.set(READINGS, &arguments)?;
         }
         if state.shows(Content::Picture) {
-            let [x, y] = OVERLAY_PLACE.map(u16::to_be_bytes);
+            let [x, y] = state.place;
+            // Where the picture starts, then the column where it ends: the
+            // screen paints everything black from there.
+            let [end, rest] = WIDTH.to_be_bytes();
             let Rgb { r, g, b } = state.color;
             let over = u8::from(state.over_picture && !self.live.is_empty());
             // One for still pictures and one for animations
             for kind in [1, 2] {
-                let place = [0, 0, 0, 0, x[0], x[1], y[0], y[1]];
+                let place = [0, 0, end, rest, 0, x, 0, y];
                 self.set(OVERLAY, &[&[kind, r, g, b][..], &place, &[over]].concat())?;
             }
         }
@@ -408,12 +415,24 @@ impl Screen for Lcd {
         };
         // What the driver of the lights knows costs nothing more. The other
         // library takes memory, so it only comes for what is left.
-        let (device, subsystem, mut readings) = {
+        let (device, subsystem, mut readings, power) = {
             let gpu = gpu.lock().unwrap_or_else(PoisonError::into_inner);
             let known = |r: &Reading| Some((*r, gpu.reading(*r)?));
             let readings: Readings = self.live.iter().filter_map(known).collect();
-            (gpu.device_id(), gpu.subsystem_id(), readings)
+            let wanted = self.live.contains(&Reading::Power);
+            let power = wanted.then(|| gpu.power()).flatten();
+            (gpu.device_id(), gpu.subsystem_id(), readings, power)
         };
+        if let Some(part) = power {
+            // Once is enough, and the library leaves the memory right after.
+            let limit = *self.power_limit.get_or_insert_with(|| {
+                let nvml = Nvml::open(device, subsystem).ok();
+                nvml.and_then(|n| n.power_limit()).unwrap_or_default()
+            });
+            if limit > 0 {
+                readings.insert(Reading::Power, watts(part, limit));
+            }
+        }
         let left: Vec<Reading> = (self.live.iter().copied())
             .filter(|r| *r != Reading::Fan && !readings.contains_key(r))
             .collect();
@@ -435,6 +454,11 @@ impl Screen for Lcd {
         }
         Ok(readings)
     }
+}
+
+/// From thousandths of a percent of a number of milliwatts.
+fn watts(part: u32, limit: u32) -> u32 {
+    ((u64::from(part) * u64::from(limit) + 50_000_000) / 100_000_000) as u32
 }
 
 /// Whether somebody could care about the difference.
@@ -705,7 +729,7 @@ mod tests {
             sent[0][..8],
             [0x66, M[0], M[1], M[2], M[3], 0xAB, 0xCD, 0xEF]
         );
-        // The end only accepts the picture in the mode that shows pictures.
+        // The end goes back to this mode.
         assert_eq!(sent[2][..6], [0xE5, M[0], M[1], M[2], M[3], 4]);
         assert_eq!(sent[3][..6], [0xF2, M[0], M[1], M[2], M[3], 1]);
         assert_eq!(
@@ -733,13 +757,15 @@ mod tests {
             content: Content::Picture,
             readings: vec![Reading::Temperature, Reading::Power],
             color: Rgb::new(9, 8, 7),
+            place: [12, 34],
             ..Default::default()
         };
         lcd.show(&state, false).unwrap();
         let sent = bus.take();
         assert_eq!(sent[1][5..14], [1, 0, 0, 0, 0, 0, 0, 1, 5]);
         for (page, kind) in sent[2..4].iter().zip([1, 2]) {
-            let expected = [kind, 9, 8, 7, 0, 0, 0, 0, 0, 146, 0, 64, 1];
+            // The picture ends at column 320. With 0, all of it would be black.
+            let expected = [kind, 9, 8, 7, 0, 0, 1, 64, 0, 12, 0, 34, 1];
             assert_eq!((page[0], &page[5..18]), (0xEA, &expected[..]));
         }
         assert_eq!(sent[4][..6], [0xE5, M[0], M[1], M[2], M[3], 4]);
@@ -752,6 +778,13 @@ mod tests {
         assert_eq!(sent[0][5..13], [0; 8]);
         assert_eq!((sent[1][17], sent[2][17]), (0, 0));
         assert!(lcd.feed_every(&state).is_none());
+    }
+
+    #[test]
+    fn the_power_is_a_part_of_the_limit() {
+        assert_eq!(watts(50_000, 290_000), 145);
+        assert_eq!(watts(110_000, 290_000), 319);
+        assert_eq!(watts(0, 290_000), 0);
     }
 
     #[test]

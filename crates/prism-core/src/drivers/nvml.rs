@@ -64,6 +64,7 @@ pub struct Nvml {
     usage: Usage,
     memory: Memory,
     power: Single,
+    limit: Single,
 }
 
 // SAFETY: NVML may be called from every thread, and its handles are plain identifiers.
@@ -103,6 +104,7 @@ impl Nvml {
             let usage: Usage = transmute(find(s!("nvmlDeviceGetUtilizationRates"))?);
             let memory: Memory = transmute(find(s!("nvmlDeviceGetMemoryInfo"))?);
             let power: Single = transmute(find(s!("nvmlDeviceGetPowerUsage"))?);
+            let limit: Single = transmute(find(s!("nvmlDeviceGetPowerManagementDefaultLimit"))?);
             for i in 0..cards {
                 let mut card = null_mut();
                 let mut pci = Pci::default();
@@ -117,11 +119,20 @@ impl Nvml {
                         usage,
                         memory,
                         power,
+                        limit,
                     });
                 }
             }
         }
         Err(DeviceError::Io("NVML does not know this card".into()))
+    }
+
+    /// What the card may use, in milliwatts.
+    pub fn power_limit(&self) -> Option<u32> {
+        let mut limit = 0;
+        // SAFETY: as in `read`.
+        check(unsafe { (self.limit)(self.card, &mut limit) }).ok()?;
+        Some(limit)
     }
 
     /// None for a value the card does not give.
