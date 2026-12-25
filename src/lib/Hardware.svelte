@@ -128,7 +128,7 @@
 <style>
   section {
     position: fixed;
-    inset: 48px 20px 20px 132px;
+    inset: 48px 20px 20px 152px;
     display: flex;
     flex-direction: column;
     gap: 20px;

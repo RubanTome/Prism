@@ -29,7 +29,7 @@
   .notice {
     position: fixed;
     top: 8px;
-    left: 122px;
+    left: 144px;
     right: 362px;
     z-index: 4;
     display: flex;

@@ -37,7 +37,7 @@
 <style>
   section {
     position: fixed;
-    inset: 48px 20px auto 132px;
+    inset: 48px 20px auto 152px;
     display: grid;
     gap: 24px;
     max-width: 780px;

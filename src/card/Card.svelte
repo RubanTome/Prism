@@ -4,6 +4,7 @@
   import { effects } from "../lib/effects";
   import { t } from "../lib/i18n";
   import Icon from "../lib/Icon.svelte";
+  import Logo from "../lib/Logo.svelte";
   import Rig from "../lib/Rig.svelte";
   import type { Frame } from "../lib/types";
   import type { Home } from "./home.svelte";
@@ -69,6 +70,7 @@
     <p class="empty">{t.cardMissing}</p>
   {:else if home.found}
     <header>
+      <Logo size={26} />
       <h2>{home.title}</h2>
       {#if home.online}
         {#if canSync}<button class="pill" onclick={() => home.sync()}>{t.resync}</button>{/if}
@@ -198,6 +200,7 @@
   }
   header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     margin-bottom: 14px;
@@ -373,6 +376,12 @@
     padding: 14px 0;
     text-align: center;
     color: var(--ink-soft);
+  }
+  @container (max-width: 519px) {
+    header .pill {
+      order: 1;
+      width: 100%;
+    }
   }
   @container (min-width: 760px) {
     .body {
