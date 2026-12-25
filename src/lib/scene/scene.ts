@@ -333,19 +333,13 @@ const unpack = (packed: Uint8Array<ArrayBuffer>) =>
 
 const bytes = (url: string) => Uint8Array.from(atob(url.slice(url.indexOf(",") + 1)), (c) => c.charCodeAt(0));
 
-async function pixels(url: string) {
+/** The first row of a picture is its top, but the model counts from the bottom. */
+async function picture(url: string) {
   const image = new Image();
   image.src = url;
   await image.decode();
-  const canvas = document.createElement("canvas");
-  canvas.width = image.width;
-  canvas.height = image.height;
-  const c = canvas.getContext("2d", { willReadFrequently: true })!;
-  c.drawImage(image, 0, 0);
-  return c.getImageData(0, 0, image.width, image.height);
+  return createImageBitmap(image, { imageOrientation: "flipY", premultiplyAlpha: "none" });
 }
-
-let files: Promise<[ImageData, ImageData, ArrayBuffer]> | undefined;
 
 /** One object to draw. */
 export interface Shown {
@@ -379,7 +373,8 @@ export class SceneRenderer {
 
   /** Sends the model to the graphics card. Also needed after it was reset. */
   async load() {
-    const [room, lights, data] = await (files ??= Promise.all([pixels(roomUrl), pixels(lightsUrl), unpack(bytes(model))]));
+    // Read again each time: keeping them would cost more memory than it saves time.
+    const [room, lights, data] = await Promise.all([picture(roomUrl), picture(lightsUrl), unpack(bytes(model))]);
     const gl = this.#gl;
     if (gl.isContextLost()) return;
     this.#uniforms.clear();
@@ -400,18 +395,12 @@ export class SceneRenderer {
     gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 20, 16);
     for (let i = 0; i < 4; i++) gl.enableVertexAttribArray(i);
 
-    // The first row of a picture is its top, but the model counts from the bottom.
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    const flipped = ({ data, width, height }: ImageData) => {
-      const rows = new Uint8Array(data.length);
-      for (let y = 0; y < height; y++) rows.set(data.subarray(y * width * 4, (y + 1) * width * 4), (height - 1 - y) * width * 4);
-      return rows;
-    };
     for (const [i, image] of [room, lights].entries()) {
       gl.activeTexture(gl.TEXTURE0 + i);
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, gl.createTexture());
       const { width } = image;
-      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, width, width, image.height / width, 0, gl.RGBA, gl.UNSIGNED_BYTE, flipped(image));
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, width, width, image.height / width, 0, gl.RGBA, gl.UNSIGNED_BYTE, image);
+      image.close();
       this.#smooth(gl.TEXTURE_2D_ARRAY);
     }
     gl.activeTexture(gl.TEXTURE2);

@@ -324,7 +324,8 @@
       asked = 0;
       if (!renderer) return;
       const { canvas } = renderer;
-      const sharp = Math.min(2, devicePixelRatio);
+      // Edges are smoothed anyway: more pixels cost memory and nobody can tell.
+      const sharp = Math.min(1.5, devicePixelRatio);
       const [w, h] = [Math.round(wide * sharp), Math.round(tall * sharp)];
       if (canvas.width !== w) canvas.width = w;
       if (canvas.height !== h) canvas.height = h;

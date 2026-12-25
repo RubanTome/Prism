@@ -18,13 +18,22 @@ use prism_core::{
 use serde::Serialize;
 use std::{
     process::ExitCode,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, MutexGuard, PoisonError,
+    },
+    time::Duration,
 };
 use store::Store;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, Manager, RunEvent, State, Webview, WebviewWindow, WebviewWindowBuilder,
+    Window, WindowEvent,
+};
 
 /// Sent to the window when the lighting changes from somewhere else.
 const STATE_EVENT: &str = "lighting-changed";
+/// Longest wait for new colours, so that a closed window is not waited for forever.
+const FRAME_PATIENCE: Duration = Duration::from_secs(20);
 
 struct Prism {
     /// None only while devices are being searched for again.
@@ -117,8 +126,15 @@ fn set_lighting(prism: State<Prism>, lighting: LightingState) {
 }
 
 #[tauri::command]
-fn get_frame(prism: State<Prism>) -> Frame {
-    prism.read(Engine::frame)
+async fn get_frame(prism: State<'_, Prism>, seen: u64) -> Result<Option<(u64, Frame)>, ()> {
+    let Some(frames) = prism.read(|engine| Some(engine.frames())) else {
+        return Ok(None);
+    };
+    // The answer waits for a change, so still lights keep the window asleep.
+    let wait = move || frames.newer_than(seen, FRAME_PATIENCE);
+    Ok(tauri::async_runtime::spawn_blocking(wait)
+        .await
+        .unwrap_or_default())
 }
 
 #[tauri::command]
@@ -172,6 +188,26 @@ fn show_window(app: &AppHandle) {
     }
 }
 
+/// Windows does not tell the page that its window is minimized: it would go on
+/// drawing for nobody.
+fn rest_when_minimized(window: &Window) {
+    static RESTING: AtomicBool = AtomicBool::new(false);
+    let minimized = window.is_minimized().unwrap_or(false);
+    if RESTING.swap(minimized, Ordering::Relaxed) == minimized {
+        return;
+    }
+    let Some(shown) = window.app_handle().get_webview_window(window.label()) else {
+        return;
+    };
+    let page: &Webview = shown.as_ref();
+    if minimized {
+        let _ = page.hide();
+    } else {
+        let _ = page.show();
+        let _ = page.set_focus();
+    }
+}
+
 fn set_taskbar_icon(window: &WebviewWindow) {
     if let Ok(handle) = window.hwnd() {
         system::set_taskbar_icon(handle.0);
@@ -222,6 +258,11 @@ fn main() -> ExitCode {
                 set_taskbar_icon(&window);
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::Resized(_) = event {
+                rest_when_minimized(window);
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,

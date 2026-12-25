@@ -6,7 +6,10 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError,
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -132,6 +135,43 @@ impl LightingState {
 /// Last colours sent, by device id.
 pub type Frame = BTreeMap<String, Vec<Rgb>>;
 
+/// Numbers the frames. Shared by every engine, so that the first frame of a
+/// new one always counts as newer.
+static NUMBER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct Latest {
+    number: u64,
+    frame: Frame,
+    closed: bool,
+}
+
+/// The last frame, for those who show it.
+#[derive(Default)]
+pub struct Frames {
+    latest: Mutex<Latest>,
+    changed: Condvar,
+}
+
+impl Frames {
+    /// Sleeps until there is a frame newer than `seen`, and gives its number.
+    /// None after `patience`, or once the engine has stopped.
+    pub fn newer_than(&self, seen: u64, patience: Duration) -> Option<(u64, Frame)> {
+        let (latest, _) = self
+            .changed
+            .wait_timeout_while(lock(&self.latest), patience, |l| {
+                l.number <= seen && !l.closed
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        (latest.number > seen).then(|| (latest.number, latest.frame.clone()))
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Latest)) {
+        change(&mut lock(&self.latest));
+        self.changed.notify_all();
+    }
+}
+
 enum Command {
     Set(LightingState),
     Stop,
@@ -144,7 +184,7 @@ enum Command {
 /// of its own, because some take longer than a frame.
 pub struct Engine {
     commands: mpsc::Sender<Command>,
-    frame: Arc<Mutex<Frame>>,
+    frames: Arc<Frames>,
     devices: Vec<DeviceInfo>,
     outputs: Vec<Arc<Output>>,
     thread: Option<JoinHandle<()>>,
@@ -153,18 +193,18 @@ pub struct Engine {
 impl Engine {
     pub fn start(devices: Vec<Box<dyn Device>>, state: LightingState) -> Self {
         let (commands, receiver) = mpsc::channel();
-        let frame = Arc::new(Mutex::new(Frame::new()));
+        let frames = Arc::new(Frames::default());
         let infos = devices.iter().map(|d| d.info().clone()).collect();
-        let shared_frame = Arc::clone(&frame);
+        let shared_frames = Arc::clone(&frames);
         let slots: Vec<Slot> = devices.into_iter().map(Slot::new).collect();
         let outputs = slots.iter().map(|s| Arc::clone(&s.output)).collect();
         let thread = std::thread::Builder::new()
             .name("prism-engine".into())
-            .spawn(move || run(slots, state.sanitized(), receiver, shared_frame))
+            .spawn(move || run(slots, state.sanitized(), receiver, &shared_frames))
             .expect("the engine thread must start");
         Self {
             commands,
-            frame,
+            frames,
             devices: infos,
             outputs,
             thread: Some(thread),
@@ -181,7 +221,11 @@ impl Engine {
     }
 
     pub fn frame(&self) -> Frame {
-        lock(&self.frame).clone()
+        lock(&self.frames.latest).frame.clone()
+    }
+
+    pub fn frames(&self) -> Arc<Frames> {
+        Arc::clone(&self.frames)
     }
 
     /// How long each device takes to receive its colours, for the hardware report.
@@ -218,6 +262,7 @@ impl Drop for Engine {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        self.frames.update(|latest| latest.closed = true);
     }
 }
 
@@ -384,7 +429,7 @@ fn run(
     mut slots: Vec<Slot>,
     mut state: LightingState,
     commands: mpsc::Receiver<Command>,
-    frame: Arc<Mutex<Frame>>,
+    frames: &Frames,
 ) {
     let mut shared_phase = 0.0;
     let mut listener: Option<Listener> = None;
@@ -406,7 +451,7 @@ fn run(
         let sound = listener.as_ref().map(Listener::levels).unwrap_or_default();
 
         advance(&mut shared_phase, &state.shared, elapsed);
-        let animated = render(&mut slots, &state, shared_phase, elapsed, &sound, &frame);
+        let animated = render(&mut slots, &state, shared_phase, elapsed, &sound, frames);
 
         let first = if animated {
             match commands.recv_timeout(FRAME.saturating_sub(now.elapsed())) {
@@ -441,9 +486,10 @@ fn render(
     shared_phase: f32,
     elapsed: f32,
     sound: &Levels,
-    frame: &Mutex<Frame>,
+    frames: &Frames,
 ) -> bool {
     let mut animated = false;
+    let mut shown = Vec::new();
     let now = Instant::now();
     // Every device aims for the moment the slowest one is ready.
     let slowest = slots
@@ -486,8 +532,14 @@ fn render(
             job.colors.push_back((due, arranged.clone()));
         });
         // The window shows the colours people should see, whatever the order.
-        lock(frame).insert(slot.info.id.clone(), colors);
+        shown.push((slot.info.id.clone(), colors));
         slot.sent = arranged;
+    }
+    if !shown.is_empty() {
+        frames.update(|latest| {
+            latest.number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
+            latest.frame.extend(shown);
+        });
     }
     animated
 }
@@ -496,7 +548,7 @@ fn render(
 mod tests {
     use super::*;
     use crate::{DeviceError, DeviceKind, Effect, Zone};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     struct Probe {
         info: DeviceInfo,
@@ -685,6 +737,50 @@ mod tests {
         engine.set_state(state);
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(writes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn frames_are_only_given_when_they_change() {
+        let (device, _) = probe("a");
+        let engine = Engine::start(
+            vec![device],
+            LightingState {
+                shared: solid(Rgb::new(255, 0, 0)),
+                ..Default::default()
+            },
+        );
+        let frames = engine.frames();
+        let long = Duration::from_secs(5);
+        let (first, frame) = frames.newer_than(0, long).expect("a first frame");
+        assert_eq!(frame["a"], vec![Rgb::new(255, 0, 0); 4]);
+        assert!(frames
+            .newer_than(first, Duration::from_millis(80))
+            .is_none());
+
+        engine.set_state(LightingState {
+            shared: solid(Rgb::new(0, 255, 0)),
+            ..Default::default()
+        });
+        let (second, frame) = frames.newer_than(first, long).expect("a new frame");
+        assert_eq!(frame["a"], vec![Rgb::new(0, 255, 0); 4]);
+
+        // Someone still waiting is let go when the engine stops.
+        let start = Instant::now();
+        let waiting = std::thread::spawn(move || frames.newer_than(second, long));
+        drop(engine);
+        assert!(waiting.join().unwrap().is_none());
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        // The first frame of the next engine is newer than any before.
+        let (device, _) = probe("a");
+        let engine = Engine::start(
+            vec![device],
+            LightingState {
+                shared: solid(Rgb::BLACK),
+                ..Default::default()
+            },
+        );
+        assert!(engine.frames().newer_than(second, long).is_some());
     }
 
     #[test]

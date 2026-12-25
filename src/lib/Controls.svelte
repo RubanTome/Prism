@@ -44,14 +44,43 @@
   const LIVE = 32;
   const live = $derived.by(() => {
     const shown = device ? [device] : prism.devices;
-    if (!shown.length) return "none";
-    const stops = Array.from({ length: LIVE }, (_, i) => {
+    return Array.from({ length: LIVE }, (_, i) => {
       const at = i / LIVE;
-      const colors = prism.frame[shown[Math.floor(at * shown.length)].id] ?? [];
-      return `${css(colors[Math.floor(at * colors.length)])} ${(i / LIVE) * 100}% ${((i + 1) / LIVE) * 100}%`;
+      const colors = prism.frame[shown[Math.floor(at * shown.length)]?.id] ?? [];
+      return css(colors[Math.floor(at * colors.length)]);
     });
-    return `linear-gradient(90deg,${stops.join()})`;
   });
+
+  /** One block per LED over its glow. Drawn, because a blurred style is slow to repaint. */
+  function strip(canvas: HTMLCanvasElement) {
+    const c = canvas.getContext("2d")!;
+    const { width, height } = canvas;
+    const step = width / LIVE;
+    const middle = height / 2;
+    const fade = c.createLinearGradient(0, 0, 0, height);
+    for (let i = 0; i <= 12; i++) fade.addColorStop(i / 12, `rgb(0 0 0 / ${0.3 * Math.exp(-(((i - 6) / 2.9) ** 2))})`);
+    const ends = new Path2D();
+    ends.roundRect(0, middle - 12, width, 24, 8);
+    $effect(() => {
+      c.clearRect(0, 0, width, height);
+      const glow = c.createLinearGradient(0, 0, width, 0);
+      live.forEach((color, i) => glow.addColorStop((i + 0.5) / LIVE, color));
+      c.fillStyle = glow;
+      c.fillRect(0, 0, width, height);
+      c.globalCompositeOperation = "destination-in";
+      c.fillStyle = fade;
+      c.fillRect(0, 0, width, height);
+      c.globalCompositeOperation = "source-over";
+      c.save();
+      c.clip(ends);
+      live.forEach((color, i) => {
+        c.fillStyle = color;
+        c.fillRect(i * step, middle - 12, step - 4, 24);
+      });
+      c.restore();
+    });
+  }
+
   /** Colours of the brightness slider. */
   const tint = $derived(
     source === "rainbow" ? "#ff4d5e,#ffb02e,#3ddc84,#3d9bff,#9a5cff"
@@ -105,7 +134,7 @@
 <aside class="glass" {@attach glass()}>
   <header>
     <h1>{device ? prism.label(device) : t.everything}</h1>
-    <div class="live" style:--live={live} aria-hidden="true"></div>
+    <canvas class="live" width="576" height="96" aria-hidden="true" {@attach strip}></canvas>
     {#if device}
       <label class="follow">
         <input type="checkbox" role="switch" checked={!prism.lighting.off.includes(device.id)} onchange={(e) => prism.setOff(device.id, !e.currentTarget.checked)} />
@@ -252,25 +281,10 @@
     gap: 12px;
   }
   .live {
-    position: relative;
-    height: 12px;
-  }
-  .live::before,
-  .live::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: var(--live);
-  }
-  .live::before {
-    inset: 2px 0;
-    filter: blur(9px);
-    opacity: 0.75;
-  }
-  /* One block per LED. */
-  .live::after {
-    border-radius: 4px;
-    mask: linear-gradient(90deg, #000 calc(100% - 2px), transparent 0) 0 0 / calc(100% / 32) 100%;
+    width: 100%;
+    height: 48px;
+    margin: -18px 0;
+    pointer-events: none;
   }
   h1 {
     font-size: 23px;
