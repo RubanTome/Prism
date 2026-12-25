@@ -39,7 +39,7 @@ effect speed and a button that syncs all devices. The lights show as unavailable
 
 ### Dashboard card
 
-The Prism card draws the PC with its colors, and changes one device or all of them. Home Assistant does not know the
+The Prism card shows the PC in 3D with its colors, and changes one device or all of them. Home Assistant does not know the
 color of each LED, so the card plays the effects by itself.
 
 1. Take `prism-card.js` from the [latest release](https://github.com/RubanTome/Prism/releases/latest), or build it with
@@ -68,6 +68,9 @@ npm run tauri build    # build the installer
 ```
 
 `npm run dev` opens the interface alone in a browser, with a simulated backend.
+
+The 3D PC in `src/lib/pc` is built, and its light baked, by a Blender script. After changing `models/pc.py`, run
+`blender --background --factory-startup --python models/pc.py`.
 
 ## Contributing
 

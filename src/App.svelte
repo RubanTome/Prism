@@ -5,6 +5,7 @@
   import Hardware from "./lib/Hardware.svelte";
   import { t } from "./lib/i18n";
   import Icon from "./lib/Icon.svelte";
+  import Logo from "./lib/Logo.svelte";
   import { prism } from "./lib/prism.svelte";
   import Rig from "./lib/Rig.svelte";
   import Room from "./lib/Room.svelte";
@@ -37,6 +38,7 @@
   <p class="failure" role="alert">{t.startError}</p>
 {:else if prism.ready}
   <nav class="glass" {@attach glass({ bezel: 18, strength: 34, blur: 3 })}>
+    <p class="brand"><Logo size={27} />Prism</p>
     <button class={{ active: view === "lights" }} aria-current={view === "lights"} onclick={() => (view = "lights")}><Icon name="lights" />{t.lights}</button>
     <button class={{ active: view === "hardware" }} aria-current={view === "hardware"} onclick={() => (view = "hardware")}><Icon name="hardware" />{t.hardware}</button>
     <button class={{ active: view === "settings", news: prism.update.version }} aria-current={view === "settings"} onclick={() => (view = "settings")}><Icon name="settings" />{t.settings}</button>
@@ -54,6 +56,7 @@
         selected={prism.selected}
         label={(device) => prism.label(device)}
         onselect={(id) => (prism.selected = id)}
+        wheel
       />
       <div class="targets glass" {@attach glass({ bezel: 16, strength: 30, blur: 3 })}>
         <button class={{ active: !prism.selected }} aria-pressed={!prism.selected} onclick={() => (prism.selected = null)}>{t.everything}</button>
@@ -106,15 +109,25 @@
   }
   nav {
     position: fixed;
-    left: 20px;
-    top: 50%;
-    translate: 0 -50%;
+    inset: 0 auto 0 0;
     z-index: 2;
-    display: grid;
+    display: flex;
+    flex-direction: column;
     gap: 6px;
-    width: 92px;
-    padding: 8px;
-    border-radius: 30px;
+    width: 124px;
+    padding: 14px 12px;
+    border-radius: 0 26px 26px 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    margin: 4px 0 26px;
+    font-size: 19px;
+    font-weight: 680;
+    font-stretch: 115%;
+    letter-spacing: -0.01em;
   }
   nav button {
     display: grid;
@@ -144,14 +157,14 @@
     content: "";
     position: absolute;
     top: 8px;
-    right: 18px;
+    right: 24px;
     width: 9px;
     height: 9px;
     border-radius: 50%;
     background: #3d9bff;
   }
   nav .power {
-    margin-top: 28px;
+    margin-top: auto;
   }
   nav .off {
     color: var(--metal);
@@ -159,7 +172,7 @@
   }
   main {
     position: fixed;
-    inset: 40px 362px 20px 122px;
+    inset: 40px 362px 20px 144px;
     display: grid;
     grid-template-rows: minmax(0, 1fr) auto auto;
     justify-items: center;

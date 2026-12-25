@@ -4,6 +4,8 @@ import { defineConfig } from "vite";
 /** Builds the Home Assistant card: one file, styles included. */
 export default defineConfig({
   plugins: [svelte({ emitCss: false, compilerOptions: { css: "injected" } })],
+  // The 3D model, see models/pc.py.
+  assetsInclude: ["**/*.bin"],
   server: { port: 1421, strictPort: true, open: false },
   build: {
     target: "es2022",

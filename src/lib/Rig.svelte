@@ -1,5 +1,7 @@
 <script lang="ts">
   import { css } from "./color";
+  import Pc from "./Pc.svelte";
+  import type { Part } from "./pc/pc";
   import type { DeviceInfo, DeviceKind, Frame, Rgb } from "./types";
 
   interface Props {
@@ -9,22 +11,14 @@
     selected: string | null;
     label: (device: DeviceInfo) => string;
     onselect: (id: string | null) => void;
+    /** Lets the wheel zoom on the PC. */
+    wheel?: boolean;
   }
-  const { devices: all, frame, selected, label, onselect }: Props = $props();
-
-  /** SVG arc number `i` of `n` around a circle, with a small gap between arcs. */
-  function arc(cx: number, cy: number, r: number, i: number, n: number) {
-    const at = (turn: number) => {
-      const angle = turn * Math.PI * 2 - Math.PI / 2;
-      return `${(cx + r * Math.cos(angle)).toFixed(1)} ${(cy + r * Math.sin(angle)).toFixed(1)}`;
-    };
-    return `M${at((i + 0.08) / n)} A${r} ${r} 0 0 1 ${at((i + 0.92) / n)}`;
-  }
+  const { devices: all, frame, selected, label, onselect, wheel = false }: Props = $props();
 
   const range = (n: number) => Array.from({ length: n }, (_, i) => i);
-  const fans = [140, 305, 470];
 
-  // Fixed drawing slots. Colours are sampled, so any LED count fits.
+  // Fixed drawing slots around the 3D PC. Colours are sampled, so any LED count fits.
   interface Shape {
     kind: DeviceKind;
     width: number;
@@ -33,38 +27,6 @@
     /** Where each path sits along the LEDs, from 0 to 1. Evenly spread by default. */
     at?: number[];
   }
-  const inside: Shape[] = [
-    {
-      kind: "motherboard",
-      width: 7,
-      paths: range(8).map((i) => `M116 ${92 + i * 25} v19`),
-      hit: "M94 74h86v216H94Z",
-    },
-    {
-      kind: "cooler",
-      width: 9,
-      paths: range(16).map((i) => arc(262, 196, 56, i, 16)),
-      hit: "M194 196a68 68 0 1 0 136 0a68 68 0 1 0-136 0",
-    },
-    {
-      kind: "memory",
-      width: 9,
-      paths: range(4).flatMap((s) => range(5).map((i) => `M${362 + s * 21} ${112 + i * 34} v28`)),
-      hit: "M348 96h92v196h-92Z",
-    },
-    {
-      kind: "gpu",
-      width: 7,
-      paths: range(12).map((i) => `M${116 + i * 29} 352 h23`),
-      hit: "M96 334h378v116H96Z",
-    },
-    {
-      kind: "case",
-      width: 9,
-      paths: fans.flatMap((y) => range(8).map((i) => arc(556, y, 60, i, 8))),
-      hit: "M484 66h144v478H484Z",
-    },
-  ];
   const mousepad: Shape = {
     kind: "mousepad",
     width: 5,
@@ -141,23 +103,38 @@
 
   const pick = (colors: Rgb[], at: number) => css(colors[Math.floor(at * colors.length)]);
 
-  // Devices of the same kind share its drawing: each ARGB header gets some of the fans.
+  const FANS = 3;
+  /** The device drawn for a kind: the selected one when there are several. */
+  const shown = (kind: DeviceKind) => all.find((d) => d.kind === kind && d.id === selected) ?? all.find((d) => d.kind === kind);
+
+  // Lights of the 3D PC, in the order of its rows: each ARGB header gets some of the fans.
+  const rows = $derived.by(() => {
+    const single = (["motherboard", "cooler", "memory", "gpu"] as const).map((kind) => frame[shown(kind)?.id ?? ""] ?? []);
+    const headers = all.filter((d) => d.kind === "case");
+    const fans = range(FANS).map((i) => {
+      const colors = frame[headers[i % headers.length]?.id] ?? [];
+      const at = (part: number) => Math.floor((part / FANS) * colors.length);
+      return headers.length > 1 || colors.length < FANS ? colors : colors.slice(at(i), at(i + 1));
+    });
+    return [...single, ...fans];
+  });
+  const parts = $derived(
+    (["motherboard", "cooler", "memory", "gpu", "case"] satisfies Part[]).flatMap((part) => {
+      const device = shown(part);
+      return device ? [{ part, id: device.id, label: label(device) }] : [];
+    }),
+  );
+
   const drawn = $derived(
-    [...inside, keys, mousepad, monitor].flatMap((shape) => {
-      const devices = all.filter((d) => d.kind === shape.kind);
-      const device = devices.find((d) => d.id === selected) ?? devices[0];
+    [keys, mousepad, monitor].flatMap((shape) => {
+      const device = shown(shape.kind);
       if (!device) return [];
-      const groups = shape.kind === "case" ? fans.length : 1;
-      const size = shape.paths.length / groups;
       return [
         {
           ...shape,
           device,
           shift: shape.kind === "keyboard" || shape.kind === "mousepad" ? shift : 0,
-          lights: shape.paths.map((d, i) => {
-            const at = shape.at?.[i] ?? (devices.length > 1 ? (i % size) / size : i / shape.paths.length);
-            return { d, color: pick(frame[devices[Math.floor(i / size) % devices.length].id] ?? [], at) };
-          }),
+          lights: shape.paths.map((d, i) => ({ d, color: pick(frame[device.id] ?? [], shape.at?.[i] ?? i / shape.paths.length) })),
         },
       ];
     }),
@@ -187,8 +164,9 @@
   });
 </script>
 
-<!-- Three layers, because Safari misplaces a blurred canvas inside an SVG. -->
+<!-- The PC, then what stands around it in three layers, because Safari misplaces a blurred canvas inside an SVG. -->
 <div class="rig" style:--width={width} style:--height={height}>
+<Pc box={[30, 10, width, height]} {rows} {parts} {selected} {onselect} {wheel} />
 <svg viewBox="30 10 {width} {height}" aria-hidden="true">
   <defs>
     <linearGradient id="shell" x1="0" y1="0" x2="1" y2="1">
@@ -208,26 +186,6 @@
     </linearGradient>
   </defs>
 
-  <!-- Case and unlit parts -->
-  <path d="M110 586h80v10h-80Z M520 586h80v10h-80Z" fill="#0c0f15" />
-  <rect x="56" y="30" width="598" height="556" rx="34" fill="#0c0f15" fill-opacity="0.9" stroke="url(#shell)" stroke-width="2.5" />
-  <g fill="#1b212c">
-    <rect x="84" y="62" width="380" height="428" rx="12" fill="#161b25" />
-    <rect x="96" y="76" width="72" height="212" rx="10" />
-    <rect x="184" y="76" width="152" height="30" rx="8" />
-    <circle cx="262" cy="196" r="66" />
-    {#each range(4) as s (s)}<rect x={355 + s * 21} y="100" width="14" height="188" rx="4" />{/each}
-    <rect x="96" y="336" width="376" height="112" rx="14" fill="#232a37" />
-    {#each [160, 268, 376] as x (x)}<circle cx={x} cy="406" r="32" fill="#161b25" /><circle cx={x} cy="406" r="9" fill="#2b3342" />{/each}
-    <rect x="84" y="508" width="380" height="58" rx="10" />
-    {#each fans as y (y)}
-      <circle cx="556" cy={y} r="71" />
-      {#each range(7) as b (b)}
-        <path d="M556 {y - 14} Q584 {y - 34} 570 {y - 52} Q556 {y - 56} 545 {y - 50} Q560 {y - 32} 548 {y - 12}Z" fill="#2b3342" transform="rotate({(b * 360) / 7} 556 {y})" />
-      {/each}
-      <circle cx="556" cy={y} r="15" fill="#10141b" />
-    {/each}
-  </g>
   <g transform="translate({shift})">
     {#if has("keyboard")}
       <rect x={478 - board} y="610" width={board} height="144" rx="13" fill="#0c0f15" stroke="url(#shell)" stroke-width="2" />
@@ -244,9 +202,6 @@
     <path d="M806 460h34l5 122h-44Z" fill="url(#metal)" />
     <path d="M758 584h130a22 12 0 0 1 22 12H736a22 12 0 0 1 22-12Z" fill="#232a37" stroke="url(#shell)" stroke-width="1.5" />
   {/if}
-  <circle cx="262" cy="196" r="42" fill="#0a0d12" />
-  <path d="M262 172 L284 212 H240 Z" fill="none" stroke="#fff" stroke-opacity="0.75" stroke-width="3" stroke-linejoin="round" />
-
   <!-- The same lights twice: a soft glow, then the sharp LEDs -->
 </svg>
 <canvas bind:this={glow} width={width * GLOW} height={height * GLOW}></canvas>
@@ -297,15 +252,16 @@
     height: 100%;
     min-height: 0;
   }
-  .rig > * {
+  .rig > svg,
+  .rig > canvas {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
+    pointer-events: none;
   }
   canvas {
     object-fit: contain;
-    pointer-events: none;
     /* 13 units of the drawing, whatever its size. */
     filter: blur(calc(13 * min(100cqw / var(--width), 100cqh / var(--height))));
   }
@@ -314,6 +270,7 @@
     fill: #1a202b;
   }
   .hit {
+    pointer-events: all;
     fill: transparent;
     stroke: transparent;
     stroke-width: 2.5;
