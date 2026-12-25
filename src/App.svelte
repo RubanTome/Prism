@@ -8,6 +8,7 @@
   import Logo from "./lib/Logo.svelte";
   import { prism } from "./lib/prism.svelte";
   import Rig from "./lib/Rig.svelte";
+  import { screens } from "./lib/screens.svelte";
   import Room from "./lib/Room.svelte";
   import Settings from "./lib/Settings.svelte";
   import UpdateNotice from "./lib/UpdateNotice.svelte";
@@ -56,6 +57,7 @@
         selected={prism.selected}
         label={(device) => prism.label(device)}
         onselect={(id) => (prism.selected = id)}
+        faces={screens.known}
         wheel
       />
       <div class="targets glass" {@attach glass({ bezel: 16, strength: 30, blur: 3 })}>

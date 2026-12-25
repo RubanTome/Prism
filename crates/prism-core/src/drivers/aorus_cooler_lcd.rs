@@ -7,7 +7,7 @@
 
 use super::aorus_cooler::{Link, APPLY};
 use crate::{
-    screen::{Content, Pace, Picture, Reading, Screen, ScreenInfo, ScreenState},
+    screen::{Content, Pace, Picture, Reading, Screen, ScreenInfo, ScreenState, UploadTimes},
     DeviceError, Rgb,
 };
 use std::time::{Duration, Instant};
@@ -75,8 +75,11 @@ impl Lcd {
                 can_turn_off: false,
                 max_frames: 1,
                 turns: vec![0, 1, 2, 3],
-                bytes_per_second: 4_096,
-                seconds_before: 0,
+                times: UploadTimes {
+                    picture: 52,
+                    animation: 52,
+                    frame: 0,
+                },
             },
             link,
             real: true,

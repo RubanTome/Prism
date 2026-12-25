@@ -2,7 +2,7 @@
 
 use crate::{
     drivers::Detection,
-    screen::{Content, Pace, Picture, Reading, Readings, ScreenInfo, ScreenState},
+    screen::{Content, Pace, Picture, Reading, Readings, ScreenInfo, ScreenState, UploadTimes},
     Device, DeviceError, DeviceInfo, DeviceKind, Provider, Rgb, Screen, Zone,
 };
 use std::time::Duration;
@@ -93,8 +93,11 @@ fn screens() -> Vec<Box<dyn Screen>> {
         can_turn_off: true,
         max_frames: 60,
         turns: vec![0, 2],
-        bytes_per_second: 7_000,
-        seconds_before: 16,
+        times: UploadTimes {
+            picture: 35,
+            animation: 80,
+            frame: 20,
+        },
     };
     let cooler = ScreenInfo {
         id: "demo-cooler".into(),
@@ -107,8 +110,11 @@ fn screens() -> Vec<Box<dyn Screen>> {
         can_turn_off: false,
         max_frames: 1,
         turns: vec![0, 1, 2, 3],
-        bytes_per_second: 4_096,
-        seconds_before: 0,
+        times: UploadTimes {
+            picture: 52,
+            animation: 52,
+            frame: 0,
+        },
     };
     [card, cooler]
         .map(|info| Box::new(DemoScreen { info, fed: 0 }) as Box<dyn Screen>)

@@ -284,6 +284,7 @@ fn main() -> ExitCode {
             screens::set_screen,
             screens::set_screen_picture,
             screens::send_screen_picture,
+            screens::forget_screen_picture,
             screens::get_screen_picture,
             home::get_home,
             home::set_home,

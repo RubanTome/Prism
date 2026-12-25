@@ -68,6 +68,15 @@ pub fn send_screen_picture(prism: State<Prism>, id: &str) {
     }
 }
 
+/// Drops the picture, and stops sending it.
+#[tauri::command]
+pub async fn forget_screen_picture(prism: State<'_, Prism>, id: String) -> Result<(), ()> {
+    if let Some(screens) = lock(&prism.screens).as_ref() {
+        screens.forget_picture(&id);
+    }
+    Ok(())
+}
+
 /// The pixels of the picture the user chose, empty when there is none.
 #[tauri::command]
 pub async fn get_screen_picture(prism: State<'_, Prism>, id: String) -> Result<Response, ()> {

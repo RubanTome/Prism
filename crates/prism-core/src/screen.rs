@@ -72,10 +72,17 @@ pub struct ScreenInfo {
     pub max_frames: usize,
     /// Quarter turns of the picture that keep its shape.
     pub turns: Vec<u8>,
-    /// Upload speed, so that the user knows how long a picture takes.
-    pub bytes_per_second: u32,
-    /// Time an upload takes before the first byte.
-    pub seconds_before: u32,
+    /// How long an upload takes at most, so that the user knows it before.
+    pub times: UploadTimes,
+}
+
+/// In seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct UploadTimes {
+    pub picture: u32,
+    /// An animation takes this, then more for each of its frames.
+    pub animation: u32,
+    pub frame: u32,
 }
 
 impl ScreenInfo {
@@ -397,6 +404,20 @@ impl Screens {
         }
     }
 
+    /// Drops the picture, and stops sending it.
+    pub fn forget_picture(&self, id: &str) {
+        if let Some(worker) = self.worker(id) {
+            worker.call(|desk| {
+                desk.status.picture = None;
+                desk.status.error = None;
+                desk.status.state.content = Content::Readings;
+                desk.upload = false;
+                desk.show = true;
+                let _ = fs::remove_file(worker.picture_file());
+            });
+        }
+    }
+
     /// The pixels of the picture the user chose, all frames in a row.
     pub fn picture(&self, id: &str) -> Option<Vec<u8>> {
         let mut bytes = fs::read(self.worker(id)?.picture_file()).ok()?;
@@ -564,7 +585,7 @@ impl Worker {
         let pace = Pace {
             stopped: &|| {
                 let desk = self.desk();
-                desk.stop || desk.upload
+                desk.stop || desk.upload || desk.status.picture.is_none()
             },
             progress: &|part| {
                 let percent = |p: f32| (p * 100.0) as u32;
@@ -651,8 +672,11 @@ mod tests {
             can_turn_off: true,
             max_frames: 2,
             turns: vec![0, 1, 2, 3],
-            bytes_per_second: 1,
-            seconds_before: 0,
+            times: UploadTimes {
+                picture: 1,
+                animation: 1,
+                frame: 1,
+            },
         }
     }
 
@@ -803,6 +827,22 @@ mod tests {
                 Event::Uploaded(vec![vec![1; 8]]),
                 Event::Shown(Content::Picture, false)
             ]
+        );
+    }
+
+    #[test]
+    fn a_forgotten_picture_is_not_sent_any_more() {
+        let folder = Folder::new("forget");
+        let (screens, events) = start(&folder, Duration::from_secs(60), false);
+        screens.set_picture("tiny", 0, 0, &[1; 8]).unwrap();
+        until(&screens, |s| s.progress == Some(0.5));
+        screens.forget_picture("tiny");
+        let status = until(&screens, |s| s.progress.is_none());
+        assert_eq!((status.picture, status.error), (None, None));
+        assert!(screens.picture("tiny").is_none());
+        assert_eq!(
+            wait_events(&events, 2)[..2],
+            [Event::Stopped, Event::Shown(Content::Readings, false)]
         );
     }
 

@@ -63,6 +63,53 @@ export interface Snapshot {
   lighting: LightingState;
 }
 
+/** Mirrors crates/prism-core/src/screen.rs. */
+export type Reading = "temperature" | "clock" | "usage" | "fan" | "pump" | "memoryClock" | "memoryUsage" | "power" | "name";
+export type ScreenContent = "readings" | "picture" | "mascot" | "cycle";
+
+export interface ScreenInfo {
+  /** Id of the device that carries the screen. */
+  id: string;
+  width: number;
+  height: number;
+  round: boolean;
+  /** The readings each built-in look can show. */
+  looks: Reading[][];
+  tinted: boolean;
+  contents: ScreenContent[];
+  can_turn_off: boolean;
+  max_frames: number;
+  /** Quarter turns of the picture that keep its shape. */
+  turns: number[];
+  /** Longest time of an upload, in seconds. */
+  times: { picture: number; animation: number; frame: number };
+}
+
+export interface ScreenState {
+  on: boolean;
+  content: ScreenContent;
+  look: number;
+  readings: Reading[];
+  /** Time each reading or each content stays. */
+  seconds: number;
+  color: Rgb;
+  turn: number;
+  cycle: ScreenContent[];
+}
+
+export interface ScreenStatus {
+  info: ScreenInfo;
+  state: ScreenState;
+  /** False until the user changes something: Prism then leaves the screen alone. */
+  configured: boolean;
+  /** `number` changes with each picture. */
+  picture: { frames: number; delay: number; sent: boolean; number: number } | null;
+  /** How much of the picture is sent, from 0 to 1. */
+  progress: number | null;
+  error: string | null;
+  readings: Partial<Record<Reading, number>>;
+}
+
 /** Mirrors src-tauri/src/update.rs. */
 export interface UpdateStatus {
   step: "unknown" | "checking" | "upToDate" | "available" | "downloading" | "installing";

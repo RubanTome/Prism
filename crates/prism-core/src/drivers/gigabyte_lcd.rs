@@ -7,7 +7,9 @@
 
 use super::{nvapi, nvml::Nvml};
 use crate::{
-    screen::{Content, Pace, Picture, Reading, Readings, Screen, ScreenInfo, ScreenState},
+    screen::{
+        Content, Pace, Picture, Reading, Readings, Screen, ScreenInfo, ScreenState, UploadTimes,
+    },
     DeviceError,
 };
 use std::{
@@ -160,8 +162,11 @@ impl Lcd {
                 max_frames: MAX_FRAMES,
                 turns: vec![0, 2],
                 // A page takes 23 ms on the bus and 12 ms to store.
-                bytes_per_second: 7_000,
-                seconds_before: 16,
+                times: UploadTimes {
+                    picture: 35,
+                    animation: 80,
+                    frame: 20,
+                },
             },
             bus,
             gpu,

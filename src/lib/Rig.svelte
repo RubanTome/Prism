@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from "./i18n";
   import { home, inSight, lowest, outline, place, SceneRenderer, type Area, type ModelId, type View } from "./scene/scene";
+  import type { Face } from "./screens.svelte";
   import type { DeviceInfo, DeviceKind, Frame } from "./types";
 
   interface Props {
@@ -10,10 +11,12 @@
     selected: string | null;
     label: (device: DeviceInfo) => string;
     onselect: (id: string | null) => void;
+    /** What the small screens show, by device. */
+    faces?: Record<string, Face>;
     /** Lets the wheel zoom. Not wanted in a page that scrolls. */
     wheel?: boolean;
   }
-  const { devices, frame, selected, label, onselect, wheel = false }: Props = $props();
+  const { devices, frame, selected, label, onselect, faces, wheel = false }: Props = $props();
 
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const limit = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
@@ -285,7 +288,12 @@
       made
         ?.load()
         .then(() => {
-          if (renderer) return draw();
+          if (renderer) {
+            // After a reset, everything has to be sent again.
+            renderer = null;
+            queueMicrotask(() => (renderer = made));
+            return;
+          }
           renderer = made;
           if (!still) goHome();
         })
@@ -344,6 +352,12 @@
   $effect(() => {
     if (renderer?.paint(rows)) draw();
   });
+  for (const kind of ["cooler", "gpu"] as const) {
+    $effect(() => {
+      const face = faces?.[shownDevice(kind)?.id ?? ""];
+      if (renderer?.show(kind, face?.canvas)) draw();
+    });
+  }
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->

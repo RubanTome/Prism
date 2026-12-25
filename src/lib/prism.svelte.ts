@@ -1,5 +1,6 @@
 import { connect, type Backend } from "./api";
 import { t } from "./i18n";
+import { screens } from "./screens.svelte";
 import type { ColorOrder, CustomMode, DeviceInfo, Frame, HomeForm, HomeStatus, Lighting, LightingState, UpdateStatus } from "./types";
 
 /** The engine sets the pace, 30 times a second. This only leaves it time to breathe. */
@@ -50,6 +51,7 @@ class Prism {
       this.update = await this.backend.update();
       this.backend.onHomeChanged((home) => (this.home = home));
       this.home = await this.backend.home();
+      await screens.start(this.backend);
       this.ready = true;
       void this.#poll();
     } catch (error) {
@@ -121,6 +123,7 @@ class Prism {
 
   async detect() {
     this.devices = await this.backend.detect();
+    await screens.reload();
     if (!this.devices.some((d) => d.id === this.selected)) this.selected = null;
   }
 
