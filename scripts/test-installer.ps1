@@ -52,6 +52,8 @@ Confirm-That "no file is left behind" (-not (Test-Path "$folder\task.xml"))
 
 # As when Windows starts: in the tray, without the browser of the window.
 $startup = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+# A new Windows does not have it yet.
+if (-not (Test-Path $startup)) { New-Item $startup | Out-Null }
 Set-ItemProperty $startup Prism "`"$app`" --background"
 function Get-Pages($id) { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$id AND Name='msedgewebview2.exe'") }
 schtasks /run /tn PrismBackground
