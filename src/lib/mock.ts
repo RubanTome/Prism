@@ -112,6 +112,7 @@ export const mock: Backend = {
   detect: async () => devices,
   enableMemory: async () => {},
   onLightingChanged: () => {},
+  onDevicesChanged: () => {},
   update: async () => update,
   checkUpdate: async () => {
     setUpdate({ step: "checking", problem: null });

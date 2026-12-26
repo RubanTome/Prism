@@ -1,17 +1,22 @@
 //! Sets up what the lights of the memory need: the PawnIO driver, and a way
 //! to start Prism with administrator rights without a question each time.
 
-use crate::{startup, system};
+use crate::{lock, startup, system, Prism, DEVICES_EVENT};
 use prism_core::{
-    drivers::smbus::{self, Access},
-    scan,
+    drivers::{
+        corsair_ram,
+        smbus::{self, Access},
+    },
+    scan, DeviceInfo, DeviceKind,
 };
 use std::{
     fs,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
+    time::Duration,
 };
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Tells the installer what `status` found, through the exit code.
 pub const STATUS: &str = "--memory-status";
@@ -30,12 +35,67 @@ const DRIVER_SETUP: &str = "PawnIO_setup.exe";
 const REBOOT_REQUIRED: i32 = 3010;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Pauses between the looks at the memory after a start, in seconds: five
+/// minutes in all.
+const LOOKS: [u64; 7] = [5, 5, 10, 20, 40, 80, 140];
+
 pub fn status() -> ExitCode {
     ExitCode::from(match needs() {
         None => NOT_CONCERNED,
         Some(Access::DriverMissing) => DRIVER_MISSING,
         Some(_) => DRIVER_READY,
     })
+}
+
+/// Lights the sticks that did not answer when Prism started. When it starts
+/// with Windows, the memory bus is often not ready yet.
+pub fn watch(app: AppHandle) {
+    if !matches!(needs(), Some(Access::Ready)) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut since = 0;
+        for pause in LOOKS {
+            std::thread::sleep(Duration::from_secs(pause));
+            since += pause;
+            look(&app, since);
+        }
+    });
+}
+
+fn look(app: &AppHandle, since: u64) {
+    let prism = app.state::<Prism>();
+    let Some(devices) = prism.devices() else {
+        return; // Already being searched for.
+    };
+    let lit = sticks(&devices);
+    // Colours sent too early may be lost, and still ones are only sent once.
+    prism.read(|engine| engine.resend(DeviceKind::Memory));
+    if lit >= scan::memory().iter().filter(|s| s.supported).count() {
+        return;
+    }
+    let Some(seen) = corsair_ram::look() else {
+        return;
+    };
+    if seen.answering > lit {
+        prism.detect(app);
+        let _ = app.emit(DEVICES_EVENT, ());
+    }
+    lock(&prism.notes).push(format!(
+        "Corsair memory after {since} s: {} of {} sticks, {}",
+        seen.answering,
+        seen.expected,
+        seen.notes.join("; ")
+    ));
+}
+
+/// Sticks that Prism already lights: each one is a zone.
+fn sticks(devices: &[DeviceInfo]) -> usize {
+    devices
+        .iter()
+        .filter(|d| d.kind == DeviceKind::Memory && !d.simulated)
+        .map(|d| d.zones.len())
+        .sum()
 }
 
 /// What is missing, or None when this computer has no such memory.

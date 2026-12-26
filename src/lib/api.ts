@@ -14,6 +14,8 @@ export interface Backend {
   /** Restarts Prism with the memory lights. Rejects when the user refuses. */
   enableMemory(): Promise<void>;
   onLightingChanged(handler: (lighting: LightingState) => void): void;
+  /** Prism found devices by itself, after a start with Windows. */
+  onDevicesChanged(handler: () => void): void;
   update(): Promise<UpdateStatus>;
   checkUpdate(): Promise<void>;
   /** Downloads the update, then closes Prism to install it. */
@@ -51,6 +53,9 @@ const tauri: Backend = {
   enableMemory: () => invoke("enable_memory"),
   onLightingChanged: (handler) => {
     void listen<LightingState>("lighting-changed", (event) => handler(event.payload));
+  },
+  onDevicesChanged: (handler) => {
+    void listen("devices-changed", () => handler());
   },
   update: () => invoke("get_update"),
   checkUpdate: () => invoke("check_update"),
