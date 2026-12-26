@@ -149,7 +149,7 @@
   </header>
 
   {#if lcd && tab === "screen"}
-    {#key lcd.info.id}<ScreenPanel status={lcd} />{/key}
+    {#key lcd.info.id}<ScreenPanel status={lcd} {screens} />{/key}
   {:else}
     <div class="head">
       <canvas class="live" width="576" height="96" aria-hidden="true" {@attach strip}></canvas>

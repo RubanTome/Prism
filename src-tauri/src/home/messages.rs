@@ -4,13 +4,18 @@
 //! https://www.home-assistant.io/integrations/light.mqtt/#json-schema
 //! The attributes are for the dashboard card in src/card.
 
-use prism_core::{DeviceInfo, Effect, Lighting, LightingState, Rgb, Source};
+use prism_core::{
+    screen::Reading, Content, DeviceInfo, Effect, Lighting, LightingState, Rgb, ScreenState,
+    ScreenStatus, Source,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 /// Topic to retained message.
 pub type Messages = BTreeMap<String, String>;
+/// Topic to the screen that holds the picture, and the number of the picture.
+pub type Pictures = BTreeMap<String, (String, u32)>;
 
 const ALL: &str = "all";
 const SPEED: &str = "speed";
@@ -30,6 +35,16 @@ const EFFECTS: [(Effect, &str, &str); 12] = [
     (Effect::MusicSpectrum, "Égaliseur", "Equalizer"),
     (Effect::MusicMeter, "Volume", "Volume"),
 ];
+
+const CONTENTS: [(Content, &str, &str); 4] = [
+    (Content::Readings, "Infos", "Readings"),
+    (Content::Picture, "Image", "Picture"),
+    (Content::Mascot, "Mascotte", "Mascot"),
+    (Content::Cycle, "Alterner", "Take turns"),
+];
+const SCREEN_OFF: (&str, &str) = ("Éteint", "Off");
+/// Home Assistant writes each step of an upload to its disk.
+const UPLOAD_STEPS: f32 = 20.0;
 
 /// How this copy of Prism appears in Home Assistant.
 #[derive(Clone)]
@@ -96,7 +111,12 @@ impl Identity {
     }
 
     /// Every message the broker should hold for this PC.
-    pub fn messages(&self, state: &LightingState, devices: &[DeviceInfo]) -> Messages {
+    pub fn messages(
+        &self,
+        state: &LightingState,
+        devices: &[DeviceInfo],
+        screens: &[ScreenStatus],
+    ) -> Messages {
         let mut messages = Messages::new();
         messages.insert(self.status_topic(), "online".into());
 
@@ -156,13 +176,130 @@ impl Identity {
             "icon": "mdi:sync",
         });
         self.announce(&mut messages, "button", SYNC, config);
+        for screen in screens {
+            let device = devices.iter().find(|device| device.id == screen.info.id);
+            let name = device.map_or(screen.info.id.clone(), |device| self.device_name(device));
+            self.announce_screen(&mut messages, screen, &name);
+        }
         messages
+    }
+
+    /// A list that says what the screen shows, a temperature and the picture.
+    fn announce_screen(&self, messages: &mut Messages, screen: &ScreenStatus, name: &str) {
+        let ScreenStatus { info, state, .. } = screen;
+        let entity = screen_entity(&info.id);
+        let named = |content: &Content| {
+            let (_, fr, en) = CONTENTS.iter().find(|(c, ..)| c == content)?;
+            Some(self.say(fr, en))
+        };
+        let off = self.say(SCREEN_OFF.0, SCREEN_OFF.1);
+        let mut options: Vec<&str> = info.contents.iter().filter_map(named).collect();
+        if info.can_turn_off {
+            options.push(off);
+        }
+        let config = json!({
+            "name": format!("{} {name}", self.say("Écran LCD", "LCD screen")),
+            "state_topic": self.topic(&entity, "state"),
+            "json_attributes_topic": self.topic(&entity, "attributes"),
+            "options": options,
+            "icon": "mdi:monitor-small",
+        });
+        self.announce(messages, "select", &entity, config);
+        // Nobody knows what an untouched screen shows.
+        let shown = match (screen.configured, state.on) {
+            (false, _) => "None",
+            (true, false) => off,
+            (true, true) => named(&state.content).unwrap_or("None"),
+        };
+        messages.insert(self.topic(&entity, "state"), shown.into());
+        let details = json!({ "prism": {
+            "set": self.topic(&entity, "set"),
+            "info": info,
+            "state": state,
+            "configured": screen.configured,
+            "picture": screen.picture,
+            "progress": screen.progress.map(|p| (p * UPLOAD_STEPS).floor() / UPLOAD_STEPS),
+            "error": screen.error,
+        }});
+        messages.insert(self.topic(&entity, "attributes"), details.to_string());
+
+        let readings = format!("{}_readings", slug(&info.id));
+        let config = json!({
+            "name": format!("{} {name}", self.say("Température", "Temperature")),
+            "state_topic": self.topic(&readings, "state"),
+            "json_attributes_topic": self.topic(&readings, "attributes"),
+            "device_class": "temperature",
+            "state_class": "measurement",
+            "unit_of_measurement": "°C",
+        });
+        self.announce(messages, "sensor", &readings, config);
+        let temperature = screen.readings.get(&Reading::Temperature);
+        let temperature = temperature.map_or("None".into(), u32::to_string);
+        messages.insert(self.topic(&readings, "state"), temperature);
+        let values = json!({ "prism": { "readings": screen.readings } });
+        messages.insert(self.topic(&readings, "attributes"), values.to_string());
+
+        if screen.picture.is_some() {
+            let picture = picture_entity(&info.id);
+            let config = json!({
+                "name": format!("{} {name}", self.say("Image", "Picture")),
+                "image_topic": self.topic(&picture, "state"),
+                "content_type": "image/bmp",
+            });
+            self.announce(messages, "image", &picture, config);
+        }
+    }
+
+    /// Apart from the messages, because they are too large to be kept.
+    pub fn pictures(&self, screens: &[ScreenStatus]) -> Pictures {
+        let known = screens.iter().filter_map(|screen| {
+            let (id, picture) = (&screen.info.id, screen.picture.as_ref()?);
+            let topic = self.topic(&picture_entity(id), "state");
+            Some((topic, (id.clone(), picture.number)))
+        });
+        known.collect()
+    }
+
+    /// The screen a command is for.
+    pub fn screen<'a>(
+        &self,
+        screens: &'a [ScreenStatus],
+        target: &str,
+    ) -> Option<&'a ScreenStatus> {
+        let mut screens = screens.iter();
+        screens.find(|screen| screen_entity(&screen.info.id) == target)
+    }
+
+    /// What a screen becomes with a command: a name from the list, or from the
+    /// card the settings that change. None when it makes no sense.
+    pub fn screen_state(&self, screen: &ScreenStatus, payload: &[u8]) -> Option<ScreenState> {
+        let text = std::str::from_utf8(payload).ok()?;
+        if let Ok(Value::Object(changes)) = serde_json::from_str(text) {
+            let mut state = serde_json::to_value(&screen.state).ok()?;
+            state.as_object_mut()?.extend(changes);
+            return serde_json::from_value(state).ok();
+        }
+        let mut state = screen.state.clone();
+        // Both languages, so that automations survive a change.
+        if text == SCREEN_OFF.0 || text == SCREEN_OFF.1 {
+            state.on = false;
+            return Some(state);
+        }
+        let wanted = CONTENTS
+            .iter()
+            .find(|(_, fr, en)| text == *fr || text == *en);
+        state.content = wanted.map(|(content, ..)| *content)?;
+        state.on = true;
+        let possible = screen.info.contents.contains(&state.content);
+        possible.then_some(state)
     }
 
     /// Adds what every entity needs, then the message that makes it appear.
     fn announce(&self, messages: &mut Messages, component: &str, entity: &str, mut config: Value) {
         config["unique_id"] = json!(format!("prism_{}_{entity}", self.node));
-        config["command_topic"] = json!(self.topic(entity, "set"));
+        if !matches!(component, "sensor" | "image") {
+            config["command_topic"] = json!(self.topic(entity, "set"));
+        }
         config["availability_topic"] = json!(self.status_topic());
         config["device"] = json!({
             "identifiers": [format!("prism_{}", self.node)],
@@ -340,10 +477,45 @@ fn slug(id: &str) -> String {
         .collect()
 }
 
+fn screen_entity(id: &str) -> String {
+    format!("{}_screen", slug(id))
+}
+
+fn picture_entity(id: &str) -> String {
+    format!("{}_picture", slug(id))
+}
+
+/// The first frame of a picture as a BMP file, which holds the pixels as they are.
+pub fn bitmap(width: u16, height: u16, pixels: &[u8]) -> Option<Vec<u8>> {
+    /// Both headers, then which bits are red, green and blue.
+    const START: u32 = 14 + 40 + 12;
+    const BY_MASKS: u32 = 3;
+    // Rows must fill whole groups of 4 bytes.
+    if !width.is_multiple_of(2) {
+        return None;
+    }
+    let pixels = pixels.get(..usize::from(width) * usize::from(height) * 2)?;
+    let size = pixels.len() as u32;
+    let mut file = Vec::with_capacity(START as usize + pixels.len());
+    file.extend(b"BM");
+    for value in [START + size, 0, START, 40, width.into()] {
+        file.extend(value.to_le_bytes());
+    }
+    // Negative: from the top.
+    file.extend((-i32::from(height)).to_le_bytes());
+    file.extend(1u16.to_le_bytes());
+    file.extend(16u16.to_le_bytes());
+    for value in [BY_MASKS, size, 0, 0, 0, 0, 0xF800, 0x07E0, 0x001F] {
+        file.extend(value.to_le_bytes());
+    }
+    file.extend(pixels);
+    Some(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prism_core::{demo::DemoProvider, CustomMode, Provider};
+    use prism_core::{demo::DemoProvider, screen::PictureStatus, CustomMode, Provider};
 
     fn identity() -> Identity {
         Identity {
@@ -366,13 +538,13 @@ mod tests {
     }
 
     fn light(state: &LightingState, entity: &str) -> Value {
-        let messages = identity().messages(state, &devices());
+        let messages = identity().messages(state, &devices(), &[]);
         serde_json::from_str(&messages[&format!("prism/test/{entity}/state")]).unwrap()
     }
 
     #[test]
     fn announces_one_light_per_device_and_one_for_all() {
-        let messages = identity().messages(&LightingState::default(), &devices());
+        let messages = identity().messages(&LightingState::default(), &devices(), &[]);
         let lights = messages
             .keys()
             .filter(|topic| topic.starts_with("homeassistant/light/prism_test/"))
@@ -384,6 +556,85 @@ mod tests {
         assert_eq!(config["command_topic"], "prism/test/all/set");
         assert_eq!(identity().target("prism/test/all/set"), Some(ALL));
         assert_eq!(identity().target("prism/other/all/set"), None);
+    }
+
+    fn screens() -> Vec<ScreenStatus> {
+        let found = DemoProvider.detect().unwrap().screens;
+        let status = |info| ScreenStatus {
+            info,
+            state: ScreenState::default(),
+            configured: true,
+            picture: None,
+            progress: None,
+            error: None,
+            readings: [(Reading::Temperature, 51)].into(),
+        };
+        found.iter().map(|s| status(s.info().clone())).collect()
+    }
+
+    #[test]
+    fn a_screen_brings_its_choices_its_readings_and_its_picture() {
+        let mut screens = screens();
+        screens[0].picture = Some(PictureStatus {
+            frames: 1,
+            delay: 0,
+            sent: true,
+            number: 4,
+        });
+        screens[1].configured = false;
+        let messages = identity().messages(&LightingState::default(), &devices(), &screens);
+        let read = |topic: &str| -> Value { serde_json::from_str(&messages[topic]).unwrap() };
+        let config = read("homeassistant/select/prism_test/demo-gpu_screen/config");
+        assert_eq!(
+            config["options"],
+            json!(["Infos", "Image", "Mascotte", "Alterner", "Éteint"])
+        );
+        assert_eq!(messages["prism/test/demo-gpu_screen/state"], "Infos");
+        assert_eq!(messages["prism/test/demo-cooler_screen/state"], "None");
+        assert_eq!(messages["prism/test/demo-gpu_readings/state"], "51");
+        let details = read("prism/test/demo-gpu_screen/attributes");
+        assert_eq!(details["prism"]["info"]["width"], 320);
+        assert_eq!(details["prism"]["set"], "prism/test/demo-gpu_screen/set");
+        assert!(messages.contains_key("homeassistant/image/prism_test/demo-gpu_picture/config"));
+        assert!(!messages.contains_key("homeassistant/image/prism_test/demo-cooler_picture/config"));
+        let expected = (
+            "prism/test/demo-gpu_picture/state".into(),
+            ("demo-gpu".into(), 4),
+        );
+        assert_eq!(identity().pictures(&screens), Pictures::from([expected]));
+    }
+
+    #[test]
+    fn a_screen_obeys_the_list_and_the_card() {
+        let screens = screens();
+        let identity = identity();
+        let gpu = identity.screen(&screens, "demo-gpu_screen").unwrap();
+        let cooler = identity.screen(&screens, "demo-cooler_screen").unwrap();
+        assert!(identity.screen(&screens, "demo-gpu").is_none());
+        let after = |screen, payload: &str| identity.screen_state(screen, payload.as_bytes());
+        assert_eq!(after(gpu, "Mascot").unwrap().content, Content::Mascot);
+        assert!(!after(gpu, "Éteint").unwrap().on);
+        // The cooler has no character.
+        assert_eq!(after(cooler, "Mascotte"), None);
+        assert_eq!(after(gpu, "nonsense"), None);
+
+        let state = after(gpu, r#"{"look":2,"place":[10,20]}"#).unwrap();
+        assert_eq!((state.look, state.place), (2, [10, 20]));
+        assert_eq!(state.readings, gpu.state.readings);
+        assert_eq!(after(gpu, r#"{"look":-1}"#), None);
+        assert_eq!(after(gpu, r#"{"content":"unknown"}"#), None);
+    }
+
+    #[test]
+    fn a_picture_becomes_a_file() {
+        let file = bitmap(2, 1, &[1, 2, 3, 4, 9, 9]).unwrap();
+        assert_eq!(&file[..2], b"BM");
+        assert_eq!(file.len(), 70);
+        assert_eq!(file[2..6], 70u32.to_le_bytes());
+        assert_eq!(file[10..14], 66u32.to_le_bytes());
+        assert_eq!(file[22..26], (-1i32).to_le_bytes());
+        assert_eq!(file[66..], [1, 2, 3, 4]);
+        assert!(bitmap(2, 2, &[0; 6]).is_none());
     }
 
     #[test]
@@ -444,7 +695,7 @@ mod tests {
         let mut state = LightingState::default();
         state.shared.palette = vec![Rgb::new(1, 2, 3)];
         state.overrides.insert(id.clone(), Lighting::default());
-        let messages = identity().messages(&state, &devices());
+        let messages = identity().messages(&state, &devices(), &[]);
         let details = |entity: &str| -> Value {
             let message = &messages[&format!("prism/test/{entity}/attributes")];
             serde_json::from_str::<Value>(message).unwrap()["prism"].clone()

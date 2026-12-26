@@ -14,4 +14,4 @@ pub use color::{ColorOrder, Rgb};
 pub use device::{Device, DeviceError, DeviceInfo, DeviceKind, Provider, Zone};
 pub use effect::{Effect, Lighting, Source};
 pub use engine::{CustomMode, Engine, LightingState};
-pub use screen::{Screen, ScreenState, ScreenStatus, Screens};
+pub use screen::{Content, News, Screen, ScreenState, ScreenStatus, Screens};

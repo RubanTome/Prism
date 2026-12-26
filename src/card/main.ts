@@ -1,5 +1,6 @@
 // The Home Assistant dashboard card, built into a single file.
 import { mount, unmount } from "svelte";
+import controls from "../lib/controls.css?inline";
 import { setLanguage } from "../lib/i18n";
 import Card from "./Card.svelte";
 import { Home, type Config, type Hass } from "./home.svelte";
@@ -13,7 +14,9 @@ class PrismCard extends HTMLElement {
 
   constructor() {
     super();
-    this.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = `p, h3 { margin: 0; } ${controls}`;
+    this.attachShadow({ mode: "open" }).append(style);
   }
 
   setConfig(config: Config) {

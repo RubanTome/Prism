@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { css } from "../lib/color";
   import ColorField from "../lib/ColorField.svelte";
   import { effects } from "../lib/effects";
@@ -6,6 +7,7 @@
   import Icon from "../lib/Icon.svelte";
   import Logo from "../lib/Logo.svelte";
   import Rig from "../lib/Rig.svelte";
+  import ScreenPanel from "../lib/ScreenPanel.svelte";
   import type { Frame } from "../lib/types";
   import type { Home } from "./home.svelte";
   import { frequency, sample } from "./simulate";
@@ -16,6 +18,9 @@
   const all = $derived(home.light(null));
   const light = $derived(home.light(home.selected));
   const device = $derived(home.devices.find((d) => d.id === home.selected));
+  const lcd = $derived(home.screens.of(device?.id));
+  /** The tab of the devices that have both lights and a screen. */
+  let tab = $state<"lights" | "screen">("lights");
   const scenes = $derived(home.devices.map((d) => ({ id: d.id, leds: d.zones[0].leds, light: home.light(d.id) })));
   const detached = $derived(scenes.some((s) => s.light.synced === false));
   // Without the details from Prism, syncing may always be useful.
@@ -41,6 +46,12 @@
     const watcher = new IntersectionObserver(([entry]) => (visible = entry.isIntersecting));
     watcher.observe(card);
     return () => watcher.disconnect();
+  });
+  $effect(() => {
+    const resting = !visible;
+    // It draws the screens, which must not count as something to follow.
+    untrack(() => home.screens.rest(resting));
+    return () => home.screens.rest(true);
   });
 
   // Redrawn when a light changes, then again and again only while something moves.
@@ -83,7 +94,7 @@
     <div class="body" inert={!home.online}>
       <div class="scene">
         <div class="rig">
-          <Rig devices={home.devices} {frame} selected={home.selected} label={home.label} onselect={(id) => (home.selected = id)} />
+          <Rig devices={home.devices} {frame} faces={home.online ? home.screens.known : {}} selected={home.selected} label={home.label} onselect={(id) => (home.selected = id)} />
         </div>
         <div class="targets">
           <button aria-pressed={!home.selected} onclick={() => (home.selected = null)}>{t.everything}</button>
@@ -100,42 +111,54 @@
           <div class="target">
             <h3>{device ? home.label(device) : t.everything}</h3>
             {#if device}
-              <label class="switch">
+              <label class="follow">
                 {t.deviceOn}
                 <input type="checkbox" role="switch" checked={light.on} onchange={(e) => home.change(device.id, { on: e.currentTarget.checked })} />
               </label>
             {/if}
             {#if light.synced === false}<p>{t.own}</p>{/if}
           </div>
-
-          <div class="effects" role="group" aria-label={t.effect}>
-            {#each effects as { id, bars } (id)}
-              <button aria-pressed={!light.mode && light.lighting.effect === id} onclick={() => home.choose(home.selected, id)}>
-                <span>{#each bars as level, i (i)}<i style:height="{2 + level * 16}px" style:opacity={level ? 1 : 0.3}></i>{/each}</span>
-                {t[id]}
-              </button>
-            {/each}
-          </div>
-
-          {#if home.modes.length}
-            <div class="modes" role="group" aria-label={t.modes}>
-              {#each home.modes as mode (mode)}
-                <button class="pill" aria-pressed={light.mode === mode} onclick={() => home.change(home.selected, { effect: mode })}>{mode}</button>
+          {#if lcd}
+            <div class="sources" role="radiogroup" aria-label={device && home.label(device)}>
+              {#each ["lights", "screen"] as const as id (id)}
+                <label class={{ active: tab === id }}><input type="radio" name="tab" checked={tab === id} onchange={() => (tab = id)} />{t[id]}</label>
               {/each}
             </div>
           {/if}
 
-          <ColorField value={light.lighting.color} onchange={(color) => home.change(home.selected, { color })} />
+          {#if lcd && tab === "screen"}
+            {#key lcd.info.id}<ScreenPanel status={lcd} screens={home.screens} />{/key}
+          {:else}
 
-          <label class="slider">
-            <span>{t.brightness}<output>{percent(light.lighting.brightness)}</output></span>
-            <input type="range" min="0.01" max="1" step="0.01" value={light.lighting.brightness} oninput={(e) => home.change(home.selected, { brightness: e.currentTarget.valueAsNumber })} />
-          </label>
-          {#if !device && light.lighting.effect !== "static"}
+            <div class="effects" role="group" aria-label={t.effect}>
+              {#each effects as { id, bars } (id)}
+                <button aria-pressed={!light.mode && light.lighting.effect === id} onclick={() => home.choose(home.selected, id)}>
+                  <span>{#each bars as level, i (i)}<i style:height="{2 + level * 16}px" style:opacity={level ? 1 : 0.3}></i>{/each}</span>
+                  {t[id]}
+                </button>
+              {/each}
+            </div>
+
+            {#if home.modes.length}
+              <div class="modes" role="group" aria-label={t.modes}>
+                {#each home.modes as mode (mode)}
+                  <button class="pill" aria-pressed={light.mode === mode} onclick={() => home.change(home.selected, { effect: mode })}>{mode}</button>
+                {/each}
+              </div>
+            {/if}
+
+            <ColorField value={light.lighting.color} onchange={(color) => home.change(home.selected, { color })} />
+
             <label class="slider">
-              <span>{t.speed}<output>{percent(home.speed)}</output></span>
-              <input type="range" min="0" max="1" step="0.01" value={home.speed} oninput={(e) => home.setSpeed(e.currentTarget.valueAsNumber)} />
+              <span>{t.brightness}<output>{percent(light.lighting.brightness)}</output></span>
+              <input type="range" min="0.01" max="1" step="0.01" value={light.lighting.brightness} style:--fill={light.lighting.brightness} oninput={(e) => home.change(home.selected, { brightness: e.currentTarget.valueAsNumber })} />
             </label>
+            {#if !device && light.lighting.effect !== "static"}
+              <label class="slider">
+                <span>{t.speed}<output>{percent(home.speed)}</output></span>
+                <input type="range" min="0" max="1" step="0.01" value={home.speed} style:--fill={home.speed} oninput={(e) => home.setSpeed(e.currentTarget.valueAsNumber)} />
+              </label>
+            {/if}
           {/if}
         </div>
       {:else}
@@ -271,6 +294,9 @@
     background: rgb(255 255 255 / 0.2) !important;
     box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 0.65);
   }
+  .panel :global(.sources label) {
+    padding: 8px 0;
+  }
   .panel {
     display: grid;
     align-content: start;
@@ -287,39 +313,6 @@
     width: 100%;
     font-size: 13px;
     color: var(--ink-soft);
-  }
-  .switch {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    cursor: pointer;
-  }
-  .switch input {
-    appearance: none;
-    width: 44px;
-    height: 26px;
-    margin: 0;
-    border-radius: 13px;
-    background: rgb(10 14 20 / 0.5);
-    box-shadow: inset 0 0 0 1px var(--edge);
-    cursor: pointer;
-  }
-  .switch input::before {
-    content: "";
-    display: block;
-    width: 20px;
-    height: 20px;
-    margin: 3px;
-    border-radius: 50%;
-    background: var(--ink-soft);
-    transition: translate 160ms;
-  }
-  .switch input:checked {
-    background: var(--ink);
-  }
-  .switch input:checked::before {
-    translate: 18px 0;
-    background: var(--metal);
   }
   .effects {
     display: grid;
@@ -351,26 +344,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-  }
-  .slider {
-    display: grid;
-    gap: 6px;
-    font-weight: 540;
-  }
-  .slider span {
-    display: flex;
-    justify-content: space-between;
-  }
-  output {
-    font-variant-numeric: tabular-nums;
-    color: var(--ink-soft);
-  }
-  .slider input {
-    width: 100%;
-    height: 28px;
-    margin: 0;
-    accent-color: var(--ink);
-    cursor: pointer;
   }
   .empty {
     padding: 14px 0;
