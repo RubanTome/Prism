@@ -12,6 +12,7 @@ One Windows app for every RGB light in a gaming PC: same colors everywhere, low 
 | Synchronized effects, palettes, your own saved modes | Working |
 | Effects that follow the sound your PC plays | Working |
 | Tray mode that frees the window's memory | Working |
+| Starting with Windows, straight in the tray | Working, in Settings |
 | ASUS Aura USB motherboards, with their 12 V and ARGB headers | Working |
 | Ducky One 2 RGB, One 2 RGB TKL, Shine 7 | Working |
 | SteelSeries QcK Prism cloth mouse mats | Working |

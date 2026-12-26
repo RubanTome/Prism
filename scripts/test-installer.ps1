@@ -50,9 +50,24 @@ Confirm-That "the task has administrator rights" ($task.Principal.RunLevel -eq "
 Confirm-That "the task starts Prism" ($task.Actions[0].Execute.Trim('"') -eq $app)
 Confirm-That "no file is left behind" (-not (Test-Path "$folder\task.xml"))
 
-schtasks /run /tn Prism
+# As when Windows starts: in the tray, without the browser of the window.
+$startup = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+# A new Windows does not have it yet.
+if (-not (Test-Path $startup)) { New-Item $startup | Out-Null }
+Set-ItemProperty $startup Prism "`"$app`" --background"
+function Get-Pages($id) { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$id AND Name='msedgewebview2.exe'") }
+schtasks /run /tn PrismBackground
 $first = (Wait-Prism 1)[0].Id
+Start-Sleep 20
+Confirm-That "it starts without a window" ((Get-Pages $first).Count -eq 0)
+$used = [math]::Round((Get-Process -Id $first).PrivateMemorySize64 / 1MB, 1)
+Write-Host "private memory in the background: $used MB"
+Invoke-Program $app "--background" | Out-Null
 Start-Sleep 5
+Confirm-That "a second start with Windows shows nothing" ((Get-Pages $first).Count -eq 0)
+schtasks /run /tn Prism
+Start-Sleep 10
+Confirm-That "opening Prism shows the window" ((Get-Pages $first).Count -gt 0)
 schtasks /run /tn Prism
 Start-Sleep 5
 Confirm-That "a second start keeps the first Prism" ((Wait-Prism 1)[0].Id -eq $first)
@@ -66,5 +81,6 @@ if (Test-Path $folder) {
     Get-Process | Where-Object { $_.Name -match "prism|^Un_|uninstall" } | Format-Table Name, Id, StartTime | Out-String | Write-Host
 }
 Confirm-That "Prism is removed" (-not (Test-Path $folder))
-Confirm-That "the task is removed" (-not (Get-ScheduledTask Prism -ErrorAction SilentlyContinue))
+Confirm-That "the tasks are removed" (-not (Get-ScheduledTask Prism, PrismBackground -ErrorAction SilentlyContinue))
+Confirm-That "nothing starts with Windows any more" (-not (Get-ItemProperty $startup Prism -ErrorAction SilentlyContinue))
 Confirm-That "the driver stays for other programs" (Test-Path $driver)

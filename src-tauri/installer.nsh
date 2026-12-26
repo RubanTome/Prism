@@ -51,5 +51,9 @@
   ${If} $UpdateMode <> 1
     nsExec::Exec '"$SYSDIR\schtasks.exe" /delete /f /tn Prism'
     Pop $0
+    nsExec::Exec '"$SYSDIR\schtasks.exe" /delete /f /tn PrismBackground'
+    Pop $0
+    ; Starting with Windows, see startup.rs
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Prism"
   ${EndIf}
 !macroend
