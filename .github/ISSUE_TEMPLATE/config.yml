@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/RubanTome/Prism/security/policy
+    about: Please read how to report it privately
+  - name: FAQ and troubleshooting
+    url: https://github.com/RubanTome/Prism#faq-and-troubleshooting
+    about: Most lighting problems have a quick answer here

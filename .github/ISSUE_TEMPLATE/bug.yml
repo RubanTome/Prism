@@ -1,0 +1,38 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens?
+      description: What you did, what you expected, and what you got. Screenshots help.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Prism version
+      description: In Prism, under Settings.
+      placeholder: 0.12.1
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Hardware report
+      description: In Prism, open Hardware, then select Copy report. It holds no serial numbers, but read it before you paste it, because issues are public.
+      render: json
+  - type: checkboxes
+    id: rivals
+    attributes:
+      label: Other lighting software
+      options:
+        - label: The problem is still there after closing the other programs that control my lights
