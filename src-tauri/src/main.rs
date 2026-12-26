@@ -3,6 +3,7 @@
 mod home;
 mod memory;
 mod screens;
+mod startup;
 mod store;
 mod system;
 mod tray;
@@ -38,6 +39,8 @@ const FRAME_PATIENCE: Duration = Duration::from_secs(20);
 
 /// The parts of a closed window leave the memory one after the other.
 const WINDOW_LEAVES: Duration = Duration::from_secs(3);
+/// After the search for devices and the first look for an update.
+const STARTED: Duration = Duration::from_secs(10);
 
 struct Prism {
     /// None only while devices are being searched for again.
@@ -225,6 +228,13 @@ fn set_taskbar_icon(window: &WebviewWindow) {
     }
 }
 
+fn give_memory_back_after(time: Duration) {
+    std::thread::spawn(move || {
+        std::thread::sleep(time);
+        system::give_memory_back();
+    });
+}
+
 fn main() -> ExitCode {
     let asked = |argument: &str| std::env::args().any(|a| a == argument);
     if asked(memory::STATUS) {
@@ -255,11 +265,18 @@ fn main() -> ExitCode {
     tauri::async_runtime::set(runtime.handle().clone());
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            show_window(app)
+        .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
+            if !arguments.iter().any(|a| a == startup::BACKGROUND) {
+                show_window(app);
+            }
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
+            if startup::in_background() {
+                give_memory_back_after(STARTED);
+            } else {
+                show_window(app.handle());
+            }
             let store = Store::open(app.path().app_config_dir()?);
             let lighting = store.load();
             let (engine, screens, mut notes) = start(app.handle(), lighting.clone());
@@ -278,9 +295,6 @@ fn main() -> ExitCode {
             app.manage(update::Updates::new());
             update::watch(app.handle().clone());
             tray::create(app.handle())?;
-            if let Some(window) = app.get_webview_window("main") {
-                set_taskbar_icon(&window);
-            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -295,6 +309,8 @@ fn main() -> ExitCode {
             scan_hardware,
             detect_devices,
             enable_memory,
+            startup::get_startup,
+            startup::set_startup,
             screens::pick_picture,
             screens::get_screens,
             screens::set_screen,
@@ -316,10 +332,7 @@ fn main() -> ExitCode {
                 code: None, api, ..
             } => {
                 api.prevent_exit();
-                std::thread::spawn(|| {
-                    std::thread::sleep(WINDOW_LEAVES);
-                    system::give_memory_back();
-                });
+                give_memory_back_after(WINDOW_LEAVES);
             }
             RunEvent::Exit => {
                 let prism = app.state::<Prism>();

@@ -35,6 +35,8 @@ let lighting: LightingState = {
   modes: [],
 };
 
+let startup = false;
+
 let home: HomeStatus = { enabled: false, host: "", port: 1883, username: "", has_password: false, status: "off" };
 let showHome = (_: HomeStatus) => {};
 
@@ -127,6 +129,10 @@ export const mock: Backend = {
   },
   onUpdateChanged: (handler) => {
     showUpdate = handler;
+  },
+  startup: async () => startup,
+  setStartup: async (on) => {
+    startup = on;
   },
   home: async () => home,
   setHome: async ({ password, ...form }) => {

@@ -19,6 +19,9 @@ export interface Backend {
   /** Downloads the update, then closes Prism to install it. */
   installUpdate(): Promise<void>;
   onUpdateChanged(handler: (status: UpdateStatus) => void): void;
+  /** Whether Prism starts with Windows, in the tray. */
+  startup(): Promise<boolean>;
+  setStartup(on: boolean): Promise<void>;
   home(): Promise<HomeStatus>;
   /** Saves how to reach Home Assistant, then connects or disconnects. */
   setHome(form: HomeForm): Promise<void>;
@@ -55,6 +58,8 @@ const tauri: Backend = {
   onUpdateChanged: (handler) => {
     void listen<UpdateStatus>("update-changed", (event) => handler(event.payload));
   },
+  startup: () => invoke("get_startup"),
+  setStartup: (on) => invoke("set_startup", { on }),
   home: () => invoke("get_home"),
   setHome: (form) => invoke("set_home", { form }),
   onHomeChanged: (handler) => {

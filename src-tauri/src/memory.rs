@@ -1,7 +1,7 @@
 //! Sets up what the lights of the memory need: the PawnIO driver, and a way
 //! to start Prism with administrator rights without a question each time.
 
-use crate::system;
+use crate::{startup, system};
 use prism_core::{
     drivers::smbus::{self, Access},
     scan,
@@ -24,6 +24,8 @@ const DRIVER_MISSING: u8 = 10;
 const DRIVER_READY: u8 = 11;
 
 const TASK: &str = "Prism";
+/// The same without the window. A task cannot be told which one is wanted.
+const BACKGROUND_TASK: &str = "PrismBackground";
 const DRIVER_SETUP: &str = "PawnIO_setup.exe";
 const REBOOT_REQUIRED: i32 = 3010;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -42,14 +44,16 @@ fn needs() -> Option<Access> {
     concerned.then(smbus::access)
 }
 
-/// Installs the driver if it is missing, then the scheduled task.
+/// Installs the driver if it is missing, then the scheduled tasks.
 /// Needs administrator rights.
 pub fn setup() -> Result<(), String> {
     let program = installed_program()?;
     if smbus::access() == Access::DriverMissing {
         install_driver(&program.with_file_name(DRIVER_SETUP))?;
     }
-    create_task(&program)
+    create_task(TASK, &program, FROM_TASK)?;
+    let arguments = format!("{FROM_TASK} {}", startup::BACKGROUND);
+    create_task(BACKGROUND_TASK, &program, &arguments)
 }
 
 /// The path of Prism, if only administrators can replace it. Anything else
@@ -75,7 +79,7 @@ fn install_driver(setup: &Path) -> Result<(), String> {
     }
 }
 
-fn create_task(program: &Path) -> Result<(), String> {
+fn create_task(name: &str, program: &Path, arguments: &str) -> Result<(), String> {
     let user = format!(
         r"{}\{}",
         std::env::var("USERDOMAIN").unwrap_or_default(),
@@ -83,13 +87,13 @@ fn create_task(program: &Path) -> Result<(), String> {
     );
     // Written next to Prism, where only administrators can change it.
     let file = program.with_file_name("task.xml");
-    let text = task(&user, &program.to_string_lossy());
+    let text = task(&user, &program.to_string_lossy(), arguments);
     let bytes: Vec<u8> = std::iter::once(0xFEFF)
         .chain(text.encode_utf16())
         .flat_map(u16::to_le_bytes)
         .collect();
     fs::write(&file, bytes).map_err(|e| e.to_string())?;
-    let created = tasks(&["/create", "/f", "/tn", TASK, "/xml"], Some(&file));
+    let created = tasks(&["/create", "/f", "/tn", name, "/xml"], Some(&file));
     let _ = fs::remove_file(&file);
     created
 }
@@ -97,10 +101,15 @@ fn create_task(program: &Path) -> Result<(), String> {
 /// Hands over to the scheduled task, which has administrator rights. Returns
 /// whether this process can stop.
 pub fn hand_over() -> bool {
+    let name = if startup::in_background() {
+        BACKGROUND_TASK
+    } else {
+        TASK
+    };
     needs() == Some(Access::AdminNeeded)
         && !std::env::args().any(|a| a == FROM_TASK)
         && installed_program().is_ok()
-        && tasks(&["/run", "/tn", TASK], None).is_ok()
+        && tasks(&["/run", "/tn", name], None).is_ok()
 }
 
 fn tasks(arguments: &[&str], file: Option<&Path>) -> Result<(), String> {
@@ -119,7 +128,7 @@ fn tasks(arguments: &[&str], file: Option<&Path>) -> Result<(), String> {
 
 /// A task without a schedule, that this user can start at any time. Opening
 /// Prism again starts a second one, which shows the window of the first.
-fn task(user: &str, program: &str) -> String {
+fn task(user: &str, program: &str, arguments: &str) -> String {
     let (user, program) = (escape(user), escape(program));
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -144,7 +153,7 @@ fn task(user: &str, program: &str) -> String {
   <Actions Context="Author">
     <Exec>
       <Command>"{program}"</Command>
-      <Arguments>{FROM_TASK}</Arguments>
+      <Arguments>{arguments}</Arguments>
     </Exec>
   </Actions>
 </Task>
@@ -164,7 +173,11 @@ mod tests {
 
     #[test]
     fn names_with_special_characters_stay_valid_xml() {
-        let xml = task(r"PC\Tom & <Co>", r"C:\Program Files\Prism\prism.exe");
+        let xml = task(
+            r"PC\Tom & <Co>",
+            r"C:\Program Files\Prism\prism.exe",
+            FROM_TASK,
+        );
         assert!(xml.contains(r"<UserId>PC\Tom &amp; &lt;Co&gt;</UserId>"));
         assert!(xml.contains(r#"<Command>"C:\Program Files\Prism\prism.exe"</Command>"#));
         assert!(xml.contains("<Arguments>--from-task</Arguments>"));
