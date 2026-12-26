@@ -1,0 +1,40 @@
+name: Hardware request or test
+description: Ask for a device, or say how a supported one works for you
+labels: [enhancement]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is this about?
+      options:
+        - My device is not supported
+        - My device is marked "Should work", and it works
+        - My device is marked "Should work", and it does not work
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      description: Brand and exact model, as on the box or the invoice.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Hardware report
+      description: In Prism, open Hardware, then select Copy report. It holds no serial numbers, but read it before you paste it, because issues are public.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Anything else?
+      description: The software that controls it today, whether OpenRGB supports it, or what goes wrong.
+  - type: checkboxes
+    id: test
+    attributes:
+      label: Testing
+      options:
+        - label: I can try test versions of Prism on this device
