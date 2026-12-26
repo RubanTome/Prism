@@ -12,6 +12,10 @@ use super::{smbus::Smbus, Detection};
 use crate::{Device, DeviceError, DeviceInfo, DeviceKind, Provider, Rgb, Zone};
 use std::time::Duration;
 
+/// Attempts to read a controller that answers badly, since other programs
+/// use the same bus.
+const ATTEMPTS: usize = 3;
+
 /// Where the lighting controllers of DDR4 sticks can be. The settings of the
 /// memory itself are elsewhere (0x50 to 0x57), and are never touched.
 const ADDRESSES: std::ops::RangeInclusive<u8> = 0x58..=0x5F;
@@ -63,6 +67,38 @@ impl Provider for CorsairRam {
     }
 }
 
+/// How many sticks answer now, out of those the firmware names, and what they
+/// said. None when there is nothing to wait for.
+///
+/// The bus is often not ready yet when Windows starts.
+#[cfg(windows)]
+pub fn look() -> Option<Look> {
+    use super::smbus::{access, open, Access};
+    let modules = crate::scan::memory();
+    let expected = modules.iter().filter(|m| is_supported(&m.part)).count();
+    if expected == 0 || access() != Access::Ready {
+        return None;
+    }
+    let (answering, notes) = match open() {
+        Ok(bus) => {
+            let (sticks, notes) = search(&*bus);
+            (sticks.len(), notes)
+        }
+        Err(e) => (0, vec![e.to_string()]),
+    };
+    Some(Look {
+        expected,
+        answering,
+        notes,
+    })
+}
+
+pub struct Look {
+    pub expected: usize,
+    pub answering: usize,
+    pub notes: Vec<String>,
+}
+
 /// Whether this driver is made for a part number. CMH also names DDR5 sticks,
 /// which have other controllers.
 pub fn is_supported(part: &str) -> bool {
@@ -74,31 +110,58 @@ pub fn is_supported(part: &str) -> bool {
 }
 
 fn connect(bus: Box<dyn Smbus>) -> Detection {
-    let mut found = Detection::default();
-    let mut sticks = Vec::new();
-    for address in ADDRESSES {
-        match identify(&*bus, address) {
-            Ok(Some(info)) => {
-                let usable = info.is_usable();
-                let verdict = if usable { "ready" } else { "not supported" };
-                found
-                    .notes
-                    .push(format!("{address:02X} {verdict}, {}", info.describe()));
-                if usable {
-                    sticks.push(address);
-                }
-            }
-            Ok(None) => {}
-            Err(e) => found.notes.push(format!("{address:02X}: {e}")),
-        }
-    }
-    if found.notes.is_empty() {
-        found.notes.push("no lighting controller answered".into());
-    }
+    let (sticks, notes) = search(&*bus);
+    let mut found = Detection {
+        notes,
+        ..Default::default()
+    };
     if !sticks.is_empty() {
         found.devices.push(Box::new(Memory::new(bus, sticks)));
     }
     found
+}
+
+/// The addresses of the usable sticks, and what every address said.
+fn search(bus: &dyn Smbus) -> (Vec<u8>, Vec<String>) {
+    let mut notes = Vec::new();
+    let mut sticks = Vec::new();
+    for address in ADDRESSES {
+        let mut answer = identify(bus, address);
+        for _ in 1..ATTEMPTS {
+            if matches!(&answer, Ok(None | Some(Answer::Unknown(..)))) {
+                break;
+            }
+            if matches!(&answer, Ok(Some(Answer::Known(info))) if info.intact) {
+                break;
+            }
+            answer = identify(bus, address);
+        }
+        match answer {
+            Ok(Some(Answer::Known(info))) => {
+                let usable = info.is_usable();
+                let verdict = if usable { "ready" } else { "not supported" };
+                notes.push(format!("{address:02X} {verdict}, {}", info.describe()));
+                if usable {
+                    sticks.push(address);
+                }
+            }
+            Ok(Some(Answer::Unknown(family, model))) => {
+                notes.push(format!("{address:02X} unknown, {family:02X} {model}"));
+            }
+            Ok(None) => {}
+            Err(e) => notes.push(format!("{address:02X}: {e}")),
+        }
+    }
+    if notes.is_empty() {
+        notes.push("no lighting controller answered".into());
+    }
+    (sticks, notes)
+}
+
+enum Answer {
+    Known(Identity),
+    /// Something else, with its family and model. Nothing is written to it.
+    Unknown(u8, String),
 }
 
 /// What a controller says about itself.
@@ -129,26 +192,28 @@ impl Identity {
 }
 
 /// Asks the controller at an address what it is. None when there is none.
-fn identify(bus: &dyn Smbus, address: u8) -> Result<Option<Identity>, DeviceError> {
-    // An empty address is an error on this bus, so these two are expected to fail.
-    let Ok(0x1A..=0x1C) = bus.read_byte(address, FAMILY) else {
+fn identify(bus: &dyn Smbus, address: u8) -> Result<Option<Answer>, DeviceError> {
+    // An empty address is an error on this bus, so this is expected to fail.
+    let Ok(family) = bus.read_byte(address, FAMILY) else {
         return Ok(None);
     };
-    let Ok(0x01 | 0x03 | 0x04) = bus.read_byte(address, MODEL) else {
-        return Ok(None);
-    };
+    let model = bus.read_byte(address, MODEL);
+    if !matches!((family, &model), (0x1A..=0x1C, Ok(0x01 | 0x03 | 0x04))) {
+        let model = model.map_or_else(|e| e.to_string(), |model| format!("{model:02X}"));
+        return Ok(Some(Answer::Unknown(family, model)));
+    }
     bus.write_byte(address, DEVICE_INFO, 0)?;
     bus.write_byte(address, BINARY_START, 0)?;
     let mut info = [0; 32];
     for byte in &mut info {
         *byte = bus.read_byte(address, BINARY_DATA)?;
     }
-    Ok(Some(Identity {
+    Ok(Some(Answer::Known(Identity {
         vendor: u16::from_le_bytes([info[0], info[1]]),
         product: u16::from_le_bytes([info[2], info[3]]),
         protocol: info[28],
         intact: bus.read_byte(address, CHECKSUM)? == crc8(&info),
-    }))
+    })))
 }
 
 /// CRC-8 with polynomial 0x07.
@@ -233,6 +298,9 @@ mod tests {
     struct FakeBus {
         info: [u8; 32],
         checksum: u8,
+        family: u8,
+        /// Checksums that come out wrong before the first good one.
+        disturbed: Mutex<usize>,
         next: Mutex<usize>,
         writes: Writes,
     }
@@ -246,6 +314,8 @@ mod tests {
             Self {
                 checksum: crc8(&info),
                 info,
+                family: 0x1B,
+                disturbed: Mutex::default(),
                 next: Mutex::default(),
                 writes: Arc::default(),
             }
@@ -258,9 +328,14 @@ mod tests {
                 return Err(DeviceError::Io("no answer".into()));
             }
             Ok(match register {
-                FAMILY => 0x1B,
+                FAMILY => self.family,
                 MODEL => 0x04,
-                CHECKSUM => self.checksum,
+                CHECKSUM => {
+                    let mut disturbed = self.disturbed.lock().unwrap();
+                    let wrong = *disturbed > 0;
+                    *disturbed = disturbed.saturating_sub(1);
+                    self.checksum ^ u8::from(wrong)
+                }
                 BINARY_DATA => {
                     let mut next = self.next.lock().unwrap();
                     *next += 1;
@@ -333,6 +408,23 @@ mod tests {
             assert!([0x58, 0x5A].contains(address));
             assert!([DEVICE_INFO, BINARY_START].contains(register));
         }
+    }
+
+    #[test]
+    fn a_disturbed_answer_is_asked_for_again() {
+        let bus = FakeBus::new(0x0100, 4);
+        *bus.disturbed.lock().unwrap() = ATTEMPTS - 1;
+        assert_eq!(search(&bus).0, [0x58, 0x5A]);
+    }
+
+    #[test]
+    fn an_unknown_controller_is_reported_and_never_written_to() {
+        let mut bus = FakeBus::new(0x0100, 4);
+        bus.family = 0x00;
+        let (sticks, notes) = search(&bus);
+        assert!(sticks.is_empty());
+        assert_eq!(notes, ["58 unknown, 00 04", "5A unknown, 00 04"]);
+        assert!(bus.writes.lock().unwrap().is_empty());
     }
 
     #[test]

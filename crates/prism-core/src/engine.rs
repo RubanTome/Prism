@@ -1,7 +1,7 @@
 use crate::{
     audio::{Levels, Listener},
     effect::PHASE_CYCLES,
-    ColorOrder, Device, DeviceInfo, Lighting, Rgb,
+    ColorOrder, Device, DeviceInfo, DeviceKind, Lighting, Rgb,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -174,6 +174,7 @@ impl Frames {
 
 enum Command {
     Set(LightingState),
+    Resend(DeviceKind),
     Stop,
 }
 
@@ -218,6 +219,11 @@ impl Engine {
     pub fn set_state(&self, state: LightingState) {
         // Sending only fails once the thread has stopped, when nothing is left to light.
         let _ = self.commands.send(Command::Set(state.sanitized()));
+    }
+
+    /// Sends the current colours again to devices that may have missed them.
+    pub fn resend(&self, kind: DeviceKind) {
+        let _ = self.commands.send(Command::Resend(kind));
     }
 
     pub fn frame(&self) -> Frame {
@@ -472,6 +478,10 @@ fn run(
         for command in first.into_iter().chain(commands.try_iter()) {
             match command {
                 Command::Set(new) => state = new,
+                Command::Resend(kind) => slots
+                    .iter_mut()
+                    .filter(|slot| slot.info.kind == kind)
+                    .for_each(|slot| slot.sent.clear()),
                 Command::Stop => return,
             }
         }
@@ -550,7 +560,7 @@ fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DeviceError, DeviceKind, Effect, Zone};
+    use crate::{DeviceError, Effect, Zone};
     use std::sync::atomic::AtomicUsize;
 
     struct Probe {
@@ -740,6 +750,14 @@ mod tests {
         engine.set_state(state);
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(writes.load(Ordering::SeqCst), 1);
+
+        // Unless a device of that kind may have missed it.
+        engine.resend(DeviceKind::Memory);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        engine.resend(DeviceKind::Other);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(writes.load(Ordering::SeqCst), 2);
     }
 
     #[test]

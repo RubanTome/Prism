@@ -34,6 +34,8 @@ use tauri::{
 
 /// Sent to the window when the lighting changes from somewhere else.
 const STATE_EVENT: &str = "lighting-changed";
+/// Sent to the window when devices were found without being asked for.
+const DEVICES_EVENT: &str = "devices-changed";
 /// Longest wait for new colours, so that a closed window is not waited for forever.
 const FRAME_PATIENCE: Duration = Duration::from_secs(20);
 
@@ -292,6 +294,7 @@ fn main() -> ExitCode {
             });
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move { home::connect(&handle).await });
+            memory::watch(app.handle().clone());
             app.manage(update::Updates::new());
             update::watch(app.handle().clone());
             tray::create(app.handle())?;
