@@ -53,7 +53,7 @@ const screen = (info: ScreenInfo): ScreenStatus => ({
   error: null,
   readings: {},
 });
-let screens = [
+export let screens = [
   screen({ id: "demo-gpu", width: 320, height: 170, round: false, looks: [gpuReadings, gpuReadings, gpuReadings], tinted: false, contents: ["readings", "picture", "mascot", "cycle"], can_turn_off: true, readings_on_picture: [160, 98], max_frames: 1, max_seconds: 30, turns: [0, 2], times: { picture: 35, animation: 130, frame: 20 } }),
   screen({ id: "demo-cooler", width: 320, height: 320, round: true, looks: [["temperature", "clock", "name"], ["temperature", "clock", "name"], ["temperature", "clock", "name"], ["temperature", "clock", "fan", "pump", "threads", "name"]], tinted: true, contents: ["readings", "picture"], can_turn_off: false, readings_on_picture: null, max_frames: 1, max_seconds: 3, turns: [0, 1, 2, 3], times: { picture: 52, animation: 52, frame: 0 } }),
 ];

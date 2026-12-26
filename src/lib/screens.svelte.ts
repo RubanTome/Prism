@@ -8,6 +8,10 @@ const SEND_AFTER = 150;
 /** An animation in the window never goes faster than this, in milliseconds. */
 const FASTEST = 66;
 
+/** What is needed to show the screens. Only the window can also send pictures. */
+type Source = Pick<Backend, "screens" | "setScreen" | "screenPicture" | "onScreenChanged"> &
+  Partial<Pick<Backend, "pickPicture" | "setScreenPicture" | "sendScreenPicture" | "forgetScreenPicture">>;
+
 /** What a screen shows, as a picture. `number` grows each time it is drawn again. */
 export interface Face {
   canvas: HTMLCanvasElement;
@@ -25,23 +29,37 @@ interface Player {
   show: string;
 }
 
-class Screens {
+export class Screens {
   list = $state.raw<ScreenStatus[]>([]);
   faces = $state.raw<Record<string, Face>>({});
-  #backend!: Backend;
+  /** Whether pictures can be sent from here. */
+  sends = $state(false);
+  #backend!: Source;
+  #resting = false;
   #waiting = new Map<string, number>();
   #players = new Map<string, Player>();
 
-  async start(backend: Backend) {
+  async start(backend: Source) {
     this.#backend = backend;
+    this.sends = !!backend.pickPicture;
     backend.onScreenChanged((status) => this.#receive(status));
     // What was put off while nobody could see it
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) this.list.forEach((status) => void this.#play(status));
+      this.#wake();
     });
     // A canvas does not wait for a font by itself.
     await document.fonts.load('700 20px "Mona Sans Variable"').catch(() => []);
     await this.reload();
+  }
+
+  #wake() {
+    if (!document.hidden && !this.#resting) this.list.forEach((status) => void this.#play(status));
+  }
+
+  /** Stops what moves by itself while nobody can see it. */
+  rest(resting: boolean) {
+    this.#resting = resting;
+    this.#wake();
   }
 
   /** The faces that are really on the screens: nobody knows what an untouched one shows. */
@@ -87,22 +105,22 @@ class Screens {
     await this.#backend.setScreen(id, this.of(id)!.state);
   }
 
-  pick = () => this.#backend.pickPicture();
+  pick = () => this.#backend.pickPicture!();
 
   async send(id: string, delay: number, turn: number, pixels: Uint8Array) {
     await this.#flush(id);
-    await this.#backend.setScreenPicture(id, delay, turn, pixels);
+    await this.#backend.setScreenPicture!(id, delay, turn, pixels);
   }
 
   retry(id: string) {
     const status = this.of(id);
-    if (status?.picture && !status.picture.sent) void this.#backend.sendScreenPicture(id);
+    if (status?.picture && !status.picture.sent) void this.#backend.sendScreenPicture!(id);
     else if (status) this.edit(id, {});
   }
 
   async forget(id: string) {
     await this.#flush(id);
-    await this.#backend.forgetScreenPicture(id);
+    await this.#backend.forgetScreenPicture!(id);
   }
 
   picture = async (id: string) => new Uint8Array(await this.#backend.screenPicture(id));
@@ -158,7 +176,7 @@ class Screens {
     this.faces = { ...this.faces, [info.id]: player.face };
 
     const moving = frames > 1;
-    if (player.timer || document.hidden || (steps.length < 2 && !moving)) return;
+    if (player.timer || document.hidden || this.#resting || (steps.length < 2 && !moving)) return;
     const turn = state.seconds * 1000;
     const wait = moving ? Math.max(FASTEST, picture!.delay) : turn;
     player.timer = window.setTimeout(() => {
@@ -170,4 +188,5 @@ class Screens {
   }
 }
 
+/** Those of the window. The card has its own, one for each PC. */
 export const screens = new Screens();

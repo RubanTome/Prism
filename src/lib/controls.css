@@ -1,0 +1,142 @@
+/* Controls used by several panels, and by the card for Home Assistant. */
+.follow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.follow input {
+  appearance: none;
+  width: 40px;
+  height: 24px;
+  border-radius: 12px;
+  background: rgb(10 14 20 / 0.5);
+  box-shadow: inset 0 0 0 1px var(--edge);
+  cursor: pointer;
+  transition: background 160ms;
+}
+.follow input::before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: 3px;
+  border-radius: 50%;
+  background: var(--ink-soft);
+  transition: translate 160ms;
+}
+.follow input:checked {
+  background: var(--ink);
+}
+.follow input:checked::before {
+  translate: 16px 0;
+  background: var(--metal);
+}
+.hint {
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+.sources {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 18px;
+  background: rgb(10 14 20 / 0.35);
+}
+.sources label {
+  flex: 1;
+  padding: 5px 0;
+  border-radius: 14px;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 540;
+  white-space: nowrap;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+select {
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 17px;
+  font: inherit;
+  color: inherit;
+  background: rgb(10 14 20 / 0.45);
+  box-shadow: inset 0 0 0 1px var(--edge);
+  cursor: pointer;
+}
+option {
+  color: var(--ink);
+  background: #1b212c;
+}
+.slider {
+  display: grid;
+  gap: 5px;
+}
+.slider span {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 540;
+}
+output {
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.slider input {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 24px;
+  border-radius: 12px;
+  background: none;
+  cursor: pointer;
+}
+.slider input::-webkit-slider-runnable-track {
+  height: 10px;
+  border-radius: 5px;
+  background:
+    linear-gradient(90deg, transparent calc(12px + var(--fill) * (100% - 24px)), #10151e 0),
+    linear-gradient(90deg, var(--tint, #8d9ab0, #f3f6fb));
+  box-shadow: 0 0 0 1px var(--edge);
+}
+.slider input::-webkit-slider-thumb {
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 8px rgb(6 9 14 / 0.55);
+}
+.sources label:has(:focus-visible) {
+  outline: 2px solid var(--ink);
+}
+.sources .active {
+  color: var(--ink);
+  background: rgb(255 255 255 / 0.17);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3);
+}
+.sources input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+/* Browsers other than Chrome only show the card. */
+.slider input::-moz-range-track {
+  height: 10px;
+  border-radius: 5px;
+  background: #10151e;
+  box-shadow: 0 0 0 1px var(--edge);
+}
+.slider input::-moz-range-progress {
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, #8d9ab0, #f3f6fb);
+}
+.slider input::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+}

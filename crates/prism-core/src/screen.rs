@@ -328,8 +328,16 @@ struct Worker {
     changed: Changed,
 }
 
+/// What is new about a screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum News {
+    /// Only its readings, which move all the time.
+    Readings,
+    Other,
+}
+
 /// Told each time what the window shows about a screen changes, in order.
-type Changed = Arc<dyn Fn(&ScreenStatus) + Send + Sync>;
+type Changed = Arc<dyn Fn(&ScreenStatus, News) + Send + Sync>;
 
 /// Owns the screens. Dropping it stops them, uploads included.
 pub struct Screens {
@@ -508,7 +516,7 @@ impl Worker {
         let mut desk = self.desk();
         change(&mut desk);
         self.save(&desk);
-        (self.changed)(&desk.status);
+        (self.changed)(&desk.status, News::Other);
         drop(desk);
         self.called.notify_all();
     }
@@ -517,7 +525,7 @@ impl Worker {
     fn tell(&self, change: impl FnOnce(&mut ScreenStatus)) {
         let mut desk = self.desk();
         change(&mut desk.status);
-        (self.changed)(&desk.status);
+        (self.changed)(&desk.status, News::Other);
     }
 
     fn save(&self, desk: &Desk) {
@@ -543,6 +551,11 @@ impl Worker {
                     true => every,
                     false => FEED_RETRY,
                 });
+            if feed.is_none() && !desk.status.readings.is_empty() {
+                // Nothing measures them any more, so they would be wrong soon.
+                desk.status.readings.clear();
+                (self.changed)(&desk.status, News::Other);
+            }
             let idle = |d: &mut Desk| !(d.stop || d.show || d.upload);
             desk = if let Some(pause) = feed {
                 (self.called.wait_timeout_while(desk, pause, idle))
@@ -570,8 +583,10 @@ impl Worker {
                             self.tell(|status| status.error = None);
                         }
                         failures = 0;
-                        if self.desk().status.readings != readings {
-                            self.tell(|status| status.readings = readings);
+                        let mut desk = self.desk();
+                        if desk.status.readings != readings {
+                            desk.status.readings = readings;
+                            (self.changed)(&desk.status, News::Readings);
                         }
                     }
                     Err(e) => {
@@ -764,7 +779,7 @@ mod tests {
             time,
             fails,
         };
-        let screens = Screens::start(vec![Box::new(fake)], &folder.0, Arc::new(|_| {}));
+        let screens = Screens::start(vec![Box::new(fake)], &folder.0, Arc::new(|_, _| {}));
         (screens, events)
     }
 

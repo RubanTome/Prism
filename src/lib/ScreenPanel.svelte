@@ -3,10 +3,10 @@
   import ColorField from "./ColorField.svelte";
   import { language, t } from "./i18n";
   import { atOnce, compose, drawOver, fonts, Pictures, readingName, shownReadings, toPixels, type Draft } from "./screen-art";
-  import { screens } from "./screens.svelte";
+  import type { Screens } from "./screens.svelte";
   import type { Reading, Rgb, ScreenContent, ScreenStatus } from "./types";
 
-  const { status }: { status: ScreenStatus } = $props();
+  const { status, screens }: { status: ScreenStatus; screens: Screens } = $props();
 
   const MAX_ZOOM = 4;
   /** An animation starts with few images: each one takes many seconds to send. */
@@ -208,12 +208,12 @@
   <div class="sending">
     <span>{t.sendingPicture}<output>{Math.floor(status.progress * 100)} %</output></span>
     <progress value={status.progress} aria-label={t.sendingPicture}></progress>
-    <button class="button quiet" onclick={() => screens.forget(info.id)}>{t.cancel}</button>
+    {#if screens.sends}<button class="button quiet" onclick={() => screens.forget(info.id)}>{t.cancel}</button>{/if}
   </div>
 {:else if status.error}
   <div class="sending" role="alert">
     <p>{status.error.startsWith("upload") ? t.sendFailed : t.screenFailed}</p>
-    <button class="button" onclick={() => screens.retry(info.id)}>{t.sendAgain}</button>
+    {#if screens.sends}<button class="button" onclick={() => screens.retry(info.id)}>{t.sendAgain}</button>{/if}
   </div>
 {/if}
 
@@ -296,11 +296,11 @@
     <section>
       {#if shown.content === "cycle"}<h3>{t.showPicture}</h3>{/if}
       {#if !status.picture && shown.content === "picture"}<p class="hint">{t.noPicture}</p>{/if}
-      <div class="row">
+      {#if !screens.sends}<p class="hint">{t.pictureFromPc}</p>{:else}<div class="row">
         <button class="button" disabled={picking} onclick={choose}>{status.picture ? t.otherPicture : t.choosePicture}</button>
         <button class="button quiet" onclick={edit}>{t.writeText}</button>
         {#if status.picture}<button class="button quiet" onclick={() => screens.forget(info.id)}>{t.dropPicture}</button>{/if}
-      </div>
+      </div>{/if}
     </section>
   {/if}
 

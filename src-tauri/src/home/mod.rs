@@ -8,20 +8,21 @@ mod messages;
 
 use crate::{lock, tray, Prism};
 use config::Config;
-use messages::{Identity, Messages};
+use messages::{Identity, Messages, Pictures};
+use prism_core::Screens;
 use rumqttc::{
     AsyncClient, ConnectReturnCode, ConnectionError, Event, EventLoop, LastWill, MqttOptions,
     Outgoing, Packet, QoS,
 };
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Mutex, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::Duration};
 use tauri::{
     async_runtime::{self, JoinHandle},
     AppHandle, Emitter, Manager, State,
 };
 use tokio::{
     sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
-    time::{sleep, timeout},
+    time::{sleep, timeout, timeout_at, Instant},
 };
 
 const EVENT: &str = "home-changed";
@@ -30,7 +31,9 @@ const RETRY: Duration = Duration::from_secs(10);
 /// Dragging a slider publishes this often at most.
 const BURST: Duration = Duration::from_millis(150);
 const GOODBYE: Duration = Duration::from_secs(2);
-/// The default of the client is too small for a long list of modes.
+/// Home Assistant writes every value to its disk, so readings go slowly.
+const BETWEEN_READINGS: Duration = Duration::from_secs(30);
+/// The default of the client is too small for pictures and long lists of modes.
 const MAX_PACKET: usize = 256 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
@@ -48,8 +51,10 @@ enum Status {
 enum Signal {
     Connected,
     Lost,
-    /// The lighting or the devices changed.
+    /// The lighting, the screens or the devices changed.
     Changed,
+    /// Only readings of the screens changed.
+    Measured,
     /// The broker holds this message from an earlier run.
     Found(String),
     Stop,
@@ -82,9 +87,14 @@ impl Home {
         }
     }
 
-    /// Call when the lighting or the devices changed.
+    /// Call when the lighting, the screens or the devices changed.
     pub fn changed(&self) {
         self.signal(Signal::Changed);
+    }
+
+    /// Call when only the readings of a screen changed.
+    pub fn measured(&self) {
+        self.signal(Signal::Measured);
     }
 
     fn signal(&self, signal: Signal) {
@@ -228,7 +238,10 @@ async fn receive(
             Ok(Event::Incoming(Packet::Publish(message))) => {
                 if let Some(target) = identity.target(&message.topic) {
                     // A kept command is an old one: the lights already moved on.
-                    if !message.retain {
+                    if message.retain {
+                        continue;
+                    }
+                    if !set_screen(&app, &identity, target, &message.payload) {
                         crate::change_lighting(&app, |state, devices| {
                             identity.apply(state, devices, target, &message.payload)
                         });
@@ -250,6 +263,23 @@ async fn receive(
     }
 }
 
+/// Returns whether the command was for a screen.
+fn set_screen(app: &AppHandle, identity: &Identity, target: &str, payload: &[u8]) -> bool {
+    let prism = app.state::<Prism>();
+    let screens = lock(&prism.screens);
+    let Some(screens) = screens.as_ref() else {
+        return false;
+    };
+    let list = screens.list();
+    let Some(status) = identity.screen(&list, target) else {
+        return false;
+    };
+    if let Some(state) = identity.screen_state(status, payload) {
+        screens.set(&status.info.id, state);
+    }
+    true
+}
+
 fn problem(error: &ConnectionError) -> Status {
     match error {
         ConnectionError::ConnectionRefused(
@@ -267,8 +297,24 @@ async fn publish(
     mut signals: UnboundedReceiver<Signal>,
 ) -> bool {
     let mut held = Messages::new();
+    let mut shown = Pictures::new();
     let mut connected = false;
-    while let Some(first) = signals.recv().await {
+    let mut told = Instant::now();
+    // When readings that wait have to leave.
+    let mut due = None;
+    loop {
+        let first = match due {
+            Some(due) => timeout_at(due, signals.recv())
+                .await
+                .unwrap_or(Some(Signal::Changed)),
+            None => signals.recv().await,
+        };
+        let Some(first) = first else { return false };
+        if matches!(first, Signal::Measured) {
+            due = due.or(connected.then(|| told + BETWEEN_READINGS));
+            continue;
+        }
+        due = None;
         if matches!(first, Signal::Changed) {
             sleep(BURST).await;
         }
@@ -280,12 +326,13 @@ async fn publish(
                     connected = true;
                     // The broker may have restarted without its messages.
                     held.clear();
+                    shown.clear();
                     for topic in [identity.command_topics(), identity.discovery_topics()] {
                         let _ = client.subscribe(topic, QoS::AtLeastOnce).await;
                     }
                 }
                 Signal::Lost => connected = false,
-                Signal::Changed => {}
+                Signal::Changed | Signal::Measured => {}
                 // Unknown content: it is replaced, or removed if the device is gone.
                 Signal::Found(topic) => {
                     held.entry(topic).or_default();
@@ -302,37 +349,68 @@ async fn publish(
         }
         let wanted = if stopping {
             // Takes the lights out of Home Assistant.
-            Messages::new()
+            (Messages::new(), Pictures::new())
         } else {
             let prism = app.state::<Prism>();
             let state = prism.lighting();
-            match prism.devices() {
-                Some(devices) => identity.messages(&state, &devices),
+            let screens = lock(&prism.screens).as_ref().map(Screens::list);
+            match (prism.devices(), screens) {
+                (Some(devices), Some(screens)) => (
+                    identity.messages(&state, &devices, &screens),
+                    identity.pictures(&screens),
+                ),
                 // They are being searched for, which ends with a signal.
-                None => continue,
+                _ => continue,
             }
         };
+        let (wanted, pictures) = wanted;
         for (topic, message) in difference(&held, &wanted) {
+            let message = message.unwrap_or_default();
             let _ = client.publish(topic, QoS::AtLeastOnce, true, message).await;
         }
         held = wanted;
+        told = Instant::now();
+        let changed = difference(&shown, &pictures);
+        let sent = !changed.is_empty();
+        for (topic, picture) in changed {
+            // Read only now, and never kept: a picture is large.
+            let bytes = picture.and_then(|(id, _)| read_picture(&app, &id));
+            let bytes = bytes.unwrap_or_default();
+            let _ = client.publish(topic, QoS::AtLeastOnce, true, bytes).await;
+        }
+        shown = pictures;
+        if sent && app.get_webview_window("main").is_none() {
+            // Once the broker has them.
+            crate::give_memory_back_after(BETWEEN_READINGS / 10);
+        }
         if stopping {
             return client.disconnect().await.is_ok();
         }
     }
-    false
 }
 
-/// What to publish to go from `held` to `wanted`. An empty message removes one.
-fn difference(held: &Messages, wanted: &Messages) -> Vec<(String, String)> {
+fn read_picture(app: &AppHandle, id: &str) -> Option<Vec<u8>> {
+    let prism = app.state::<Prism>();
+    let screens = lock(&prism.screens);
+    let screens = screens.as_ref()?;
+    let pixels = screens.picture(id)?;
+    let info = screens.list().into_iter().find(|s| s.info.id == id)?.info;
+    messages::bitmap(info.width, info.height, &pixels)
+}
+
+/// What to publish to go from `held` to `wanted`. None removes a message.
+fn difference<T: Clone + PartialEq>(
+    held: &BTreeMap<String, T>,
+    wanted: &BTreeMap<String, T>,
+) -> Vec<(String, Option<T>)> {
     let removed = held
         .keys()
         .filter(|topic| !wanted.contains_key(*topic))
-        .map(|topic| (topic.clone(), String::new()));
+        .map(|topic| (topic.clone(), None));
     let changed = wanted
         .iter()
         .filter(|(topic, message)| held.get(*topic) != Some(message))
-        .map(|(topic, message)| (topic.clone(), message.clone()));
+        .map(|(topic, message)| (topic.clone(), Some(message.clone())));
     removed.chain(changed).collect()
 }
 
@@ -349,10 +427,10 @@ mod tests {
         };
         let held = messages(&[("gone", "x"), ("same", "1"), ("moved", "1")]);
         let wanted = messages(&[("same", "1"), ("moved", "2"), ("new", "1")]);
-        let expected = [("gone", ""), ("moved", "2"), ("new", "1")];
+        let expected = [("gone", None), ("moved", Some("2")), ("new", Some("1"))];
         assert_eq!(
             difference(&held, &wanted),
-            expected.map(|(topic, message)| (topic.to_string(), message.to_string()))
+            expected.map(|(topic, message)| (topic.to_string(), message.map(String::from)))
         );
     }
 }

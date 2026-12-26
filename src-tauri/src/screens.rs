@@ -1,7 +1,7 @@
 //! What the window can do with the small screens of the devices.
 
 use crate::{lock, system, Prism};
-use prism_core::{Screen, ScreenState, ScreenStatus, Screens};
+use prism_core::{News, Screen, ScreenState, ScreenStatus, Screens};
 use std::{fs, sync::Arc};
 use tauri::{
     ipc::{InvokeBody, Request, Response},
@@ -15,8 +15,15 @@ const LARGEST_FILE: u64 = 200 << 20;
 
 pub fn start(app: &AppHandle, screens: Vec<Box<dyn Screen>>) -> Screens {
     let handle = app.clone();
-    let changed = move |status: &ScreenStatus| {
+    let changed = move |status: &ScreenStatus, news| {
         let _ = handle.emit(EVENT, status);
+        // Missing while Prism starts: Home Assistant is only told after that.
+        if let Some(prism) = handle.try_state::<Prism>() {
+            match news {
+                News::Readings => prism.home.measured(),
+                News::Other => prism.home.changed(),
+            }
+        }
     };
     let dir = app.path().app_config_dir().unwrap_or_default().join(FOLDER);
     Screens::start(screens, &dir, Arc::new(changed))

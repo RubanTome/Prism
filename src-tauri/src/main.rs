@@ -225,6 +225,13 @@ fn set_taskbar_icon(window: &WebviewWindow) {
     }
 }
 
+fn give_memory_back_after(time: Duration) {
+    std::thread::spawn(move || {
+        std::thread::sleep(time);
+        system::give_memory_back();
+    });
+}
+
 fn main() -> ExitCode {
     let asked = |argument: &str| std::env::args().any(|a| a == argument);
     if asked(memory::STATUS) {
@@ -316,10 +323,7 @@ fn main() -> ExitCode {
                 code: None, api, ..
             } => {
                 api.prevent_exit();
-                std::thread::spawn(|| {
-                    std::thread::sleep(WINDOW_LEAVES);
-                    system::give_memory_back();
-                });
+                give_memory_back_after(WINDOW_LEAVES);
             }
             RunEvent::Exit => {
                 let prism = app.state::<Prism>();

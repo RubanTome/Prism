@@ -1,7 +1,8 @@
 // Finds the lights of Prism in Home Assistant, and controls them.
 import { effects } from "../lib/effects";
 import { en, fr, t } from "../lib/i18n";
-import type { DeviceInfo, DeviceKind, Effect, Lighting, Rgb } from "../lib/types";
+import { Screens } from "../lib/screens.svelte";
+import type { DeviceInfo, DeviceKind, Effect, Lighting, Rgb, ScreenState, ScreenStatus } from "../lib/types";
 
 export interface HassState {
   state: string;
@@ -41,6 +42,12 @@ interface Details {
   leds: number | null;
   synced: boolean | null;
   lighting: Lighting;
+}
+
+/** What Prism says about a small screen since 0.12, all but its readings. */
+interface ScreenDetails extends Omit<ScreenStatus, "readings"> {
+  /** The topic that takes changes. */
+  set: string;
 }
 
 export interface Light {
@@ -95,6 +102,23 @@ export class Home {
   #timers = new Map<string, ReturnType<typeof setTimeout>>();
   #waiting = new Map<string, () => void>();
 
+  /** The small screens, by the same ids as the devices. */
+  screens = new Screens();
+  #showScreen = (_: ScreenStatus) => {};
+  /** What each screen was read from, to skip those that did not change. */
+  #read = new Map<string, unknown[]>();
+  /** Screen settings not confirmed yet. */
+  #asked = new Map<string, ScreenState>();
+
+  constructor() {
+    void this.screens.start({
+      screens: async () => this.#screenIds().map((id) => this.#screen(id)!),
+      setScreen: async (id, state) => this.#setScreen(id, state),
+      screenPicture: (id) => this.#picture(id),
+      onScreenChanged: (handler) => (this.#showScreen = handler),
+    });
+  }
+
   /** Called for every change in the whole house, so most are ignored. */
   update(hass: Hass) {
     const old = this.#hass;
@@ -105,6 +129,7 @@ export class Home {
       return;
     }
     this.#hass = hass;
+    this.#readScreens();
   }
 
   async #find(hass: Hass) {
@@ -115,6 +140,7 @@ export class Home {
       console.error("Prism card:", error);
     }
     this.loaded = true;
+    this.#readScreens();
   }
 
   /** The entities of one PC, by what they are for. */
@@ -265,6 +291,80 @@ export class Home {
     const { effects: names } = this.#list(this.#state(this.#entity(slug ?? "all")));
     const name = names.find((n) => effectNamed(n) === effect);
     if (name) this.change(slug, { effect: name });
+  }
+
+  // ---- The small screens ----
+
+  #screenIds = () => [...this.#own.keys()].filter((k) => k.endsWith("_screen") && this.#screenDetails(k.slice(0, -7))).map((k) => k.slice(0, -7));
+
+  #screenDetails = (id: string) => this.#state(this.#entity(`${id}_screen`))?.attributes.prism as ScreenDetails | undefined;
+
+  #screen(id: string): ScreenStatus | undefined {
+    const details = this.#screenDetails(id);
+    if (!details) return;
+    const { set: _, ...status } = details;
+    const asked = this.#asked.get(id);
+    const readings = this.#state(this.#entity(`${id}_readings`))?.attributes.prism as Pick<ScreenStatus, "readings"> | undefined;
+    // The time of the picture that Home Assistant holds: Prism tells of a new one before sending it.
+    const number = Date.parse(this.#state(this.#entity(`${id}_picture`))?.state ?? "") || 0;
+    return {
+      ...status,
+      info: { ...status.info, id },
+      state: asked ?? status.state,
+      configured: status.configured || !!asked,
+      // Home Assistant only gets the first image.
+      picture: status.picture && { ...status.picture, frames: 1, number },
+      readings: readings?.readings ?? {},
+    };
+  }
+
+  #readScreens() {
+    const ids = this.#screenIds();
+    if (ids.join() !== this.screens.list.map((s) => s.info.id).join()) {
+      this.#read.clear();
+      void this.screens.reload();
+    }
+    for (const id of ids) {
+      const from = ["screen", "readings", "picture"].map((what) => this.#state(this.#entity(`${id}_${what}`)));
+      const old = this.#read.get(id);
+      this.#read.set(id, from);
+      if (old && from.some((state, i) => state !== old[i])) this.#refresh(id);
+    }
+  }
+
+  #refresh(id: string) {
+    const status = this.#screen(id);
+    if (status) this.#showScreen(status);
+  }
+
+  #setScreen(id: string, state: ScreenState) {
+    const details = this.#screenDetails(id);
+    if (!details) return;
+    // From what was asked last, which Prism may not have confirmed yet.
+    const before = this.#asked.get(id) ?? details.state;
+    const changes = Object.entries(state).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(before[key as keyof ScreenState]));
+    this.#asked.set(id, state);
+    this.#forget(`${id} screen`, () => {
+      this.#asked.delete(id);
+      this.#refresh(id);
+    });
+    // Nothing new still wakes a screen that Prism never touched.
+    this.#call("mqtt", "publish", { topic: details.set, payload: JSON.stringify(Object.fromEntries(changes)) });
+  }
+
+  /** The pixels in the BMP file that Prism sent. */
+  async #picture(id: string) {
+    const address = this.#state(this.#entity(`${id}_picture`))?.attributes.entity_picture;
+    try {
+      if (typeof address !== "string") return new ArrayBuffer(0);
+      const answer = await fetch(address);
+      if (!answer.ok) throw new Error(`picture: ${answer.status}`);
+      const file = await answer.arrayBuffer();
+      return file.slice(new DataView(file).getUint32(10, true));
+    } catch (error) {
+      console.error("Prism card:", error);
+      return new ArrayBuffer(0);
+    }
   }
 
   setSpeed(speed: number) {
