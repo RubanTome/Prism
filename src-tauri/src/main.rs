@@ -52,6 +52,9 @@ struct Prism {
     detecting: Mutex<()>,
     /// What the drivers said during the last search.
     notes: Mutex<Vec<String>>,
+    /// What the memory answered after the start. A new search keeps it, because
+    /// it tells what was different before.
+    memory: Mutex<Vec<String>>,
     lighting: Mutex<LightingState>,
     store: Store,
     home: Home,
@@ -155,6 +158,7 @@ async fn get_frame(prism: State<'_, Prism>, seen: u64) -> Result<Option<(u64, Fr
 async fn scan_hardware(prism: State<'_, Prism>) -> Result<HardwareReport, ()> {
     let mut report = scan::scan();
     report.drivers = lock(&prism.notes).clone();
+    report.drivers.extend(lock(&prism.memory).iter().cloned());
     report.drivers.extend(prism.read(Engine::timings));
     report.problems.extend(prism.read(Engine::failures));
     let screens = lock(&prism.screens).as_ref().map(Screens::failures);
@@ -288,6 +292,7 @@ fn main() -> ExitCode {
                 screens: Mutex::new(Some(screens)),
                 detecting: Mutex::new(()),
                 notes: Mutex::new(notes),
+                memory: Mutex::default(),
                 lighting: Mutex::new(lighting),
                 store,
                 home: Home::open(app.path().app_config_dir()?),

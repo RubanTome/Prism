@@ -17,8 +17,13 @@ use std::time::Duration;
 const ATTEMPTS: usize = 3;
 
 /// Where the lighting controllers of DDR4 sticks can be. The settings of the
-/// memory itself are elsewhere (0x50 to 0x57), and are never touched.
+/// memory itself are elsewhere, and are never written to.
 const ADDRESSES: std::ops::RangeInclusive<u8> = 0x58..=0x5F;
+/// Where the settings of the memory are. One byte is read when no controller
+/// answers, to know whether the whole bus is silent or only the lights.
+const SETTINGS: std::ops::RangeInclusive<u8> = 0x50..=0x57;
+/// The kind of memory: 0C for DDR4.
+const MEMORY_KIND: u8 = 0x02;
 const LEDS: usize = 10;
 
 const BINARY_START: u8 = 0x21;
@@ -125,19 +130,20 @@ fn connect(bus: Box<dyn Smbus>) -> Detection {
 fn search(bus: &dyn Smbus) -> (Vec<u8>, Vec<String>) {
     let mut notes = Vec::new();
     let mut sticks = Vec::new();
+    let mut silences = Vec::new();
     for address in ADDRESSES {
         let mut answer = identify(bus, address);
         for _ in 1..ATTEMPTS {
-            if matches!(&answer, Ok(None | Some(Answer::Unknown(..)))) {
+            if matches!(&answer, Ok(Answer::Silent(_) | Answer::Unknown(..))) {
                 break;
             }
-            if matches!(&answer, Ok(Some(Answer::Known(info))) if info.intact) {
+            if matches!(&answer, Ok(Answer::Known(info)) if info.intact) {
                 break;
             }
             answer = identify(bus, address);
         }
         match answer {
-            Ok(Some(Answer::Known(info))) => {
+            Ok(Answer::Known(info)) => {
                 let usable = info.is_usable();
                 let verdict = if usable { "ready" } else { "not supported" };
                 notes.push(format!("{address:02X} {verdict}, {}", info.describe()));
@@ -145,20 +151,58 @@ fn search(bus: &dyn Smbus) -> (Vec<u8>, Vec<String>) {
                     sticks.push(address);
                 }
             }
-            Ok(Some(Answer::Unknown(family, model))) => {
+            Ok(Answer::Unknown(family, model)) => {
                 notes.push(format!("{address:02X} unknown, {family:02X} {model}"));
             }
-            Ok(None) => {}
+            Ok(Answer::Silent(reason)) => silences.push((address, reason)),
             Err(e) => notes.push(format!("{address:02X}: {e}")),
         }
     }
     if notes.is_empty() {
-        notes.push("no lighting controller answered".into());
+        let reasons = describe_silences(&silences);
+        notes.push(format!("no lighting controller answered: {reasons}"));
+        notes.push(ask_the_memory(bus));
     }
     (sticks, notes)
 }
 
+/// Whether the sticks answer elsewhere than at their lights. Only reads.
+fn ask_the_memory(bus: &dyn Smbus) -> String {
+    let mut answers = Vec::new();
+    let mut silences = Vec::new();
+    for address in SETTINGS {
+        match bus.read_byte(address, MEMORY_KIND) {
+            Ok(kind) => answers.push(format!("{address:02X} {kind:02X}")),
+            Err(e) => silences.push((address, e.to_string())),
+        }
+    }
+    if answers.is_empty() {
+        let reasons = describe_silences(&silences);
+        format!("the memory itself does not answer either: {reasons}")
+    } else {
+        format!("the memory itself answers: {}", answers.join(", "))
+    }
+}
+
+/// Each reason once, after the addresses that gave it.
+fn describe_silences(silences: &[(u8, String)]) -> String {
+    let mut reasons: Vec<(&str, String)> = Vec::new();
+    for (address, reason) in silences {
+        match reasons.iter_mut().find(|(known, _)| known == reason) {
+            Some((_, addresses)) => *addresses += &format!(" {address:02X}"),
+            None => reasons.push((reason, format!("{address:02X}"))),
+        }
+    }
+    let texts: Vec<_> = reasons
+        .iter()
+        .map(|(reason, addresses)| format!("{addresses} {reason}"))
+        .collect();
+    texts.join(", ")
+}
+
 enum Answer {
+    /// Usually an empty address, but also a bus that does not work.
+    Silent(String),
     Known(Identity),
     /// Something else, with its family and model. Nothing is written to it.
     Unknown(u8, String),
@@ -191,16 +235,17 @@ impl Identity {
     }
 }
 
-/// Asks the controller at an address what it is. None when there is none.
-fn identify(bus: &dyn Smbus, address: u8) -> Result<Option<Answer>, DeviceError> {
+/// Asks the controller at an address what it is.
+fn identify(bus: &dyn Smbus, address: u8) -> Result<Answer, DeviceError> {
     // An empty address is an error on this bus, so this is expected to fail.
-    let Ok(family) = bus.read_byte(address, FAMILY) else {
-        return Ok(None);
+    let family = match bus.read_byte(address, FAMILY) {
+        Ok(family) => family,
+        Err(e) => return Ok(Answer::Silent(e.to_string())),
     };
     let model = bus.read_byte(address, MODEL);
     if !matches!((family, &model), (0x1A..=0x1C, Ok(0x01 | 0x03 | 0x04))) {
         let model = model.map_or_else(|e| e.to_string(), |model| format!("{model:02X}"));
-        return Ok(Some(Answer::Unknown(family, model)));
+        return Ok(Answer::Unknown(family, model));
     }
     bus.write_byte(address, DEVICE_INFO, 0)?;
     bus.write_byte(address, BINARY_START, 0)?;
@@ -208,12 +253,12 @@ fn identify(bus: &dyn Smbus, address: u8) -> Result<Option<Answer>, DeviceError>
     for byte in &mut info {
         *byte = bus.read_byte(address, BINARY_DATA)?;
     }
-    Ok(Some(Answer::Known(Identity {
+    Ok(Answer::Known(Identity {
         vendor: u16::from_le_bytes([info[0], info[1]]),
         product: u16::from_le_bytes([info[2], info[3]]),
         protocol: info[28],
         intact: bus.read_byte(address, CHECKSUM)? == crc8(&info),
-    })))
+    }))
 }
 
 /// CRC-8 with polynomial 0x07.
@@ -415,6 +460,52 @@ mod tests {
         let bus = FakeBus::new(0x0100, 4);
         *bus.disturbed.lock().unwrap() = ATTEMPTS - 1;
         assert_eq!(search(&bus).0, [0x58, 0x5A]);
+    }
+
+    /// A bus where every read fails, except those of the settings of the memory.
+    struct SilentBus {
+        error: &'static str,
+        settings: bool,
+    }
+
+    impl Smbus for SilentBus {
+        fn read_byte(&self, address: u8, _: u8) -> Result<u8, DeviceError> {
+            if self.settings && address == 0x51 {
+                return Ok(0x0C);
+            }
+            Err(DeviceError::Io(self.error.into()))
+        }
+
+        fn write_byte(&self, _: u8, _: u8, _: u8) -> Result<(), DeviceError> {
+            panic!("nothing may be written to a silent bus");
+        }
+
+        fn write_block(&self, _: u8, _: u8, _: &[u8]) -> Result<(), DeviceError> {
+            panic!("nothing may be written to a silent bus");
+        }
+    }
+
+    #[test]
+    fn silence_is_reported_with_its_reason() {
+        let blocked = SilentBus {
+            error: "busy",
+            settings: false,
+        };
+        let (sticks, notes) = search(&blocked);
+        assert!(sticks.is_empty());
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0].starts_with("no lighting controller answered"));
+        assert!(notes[0].contains("busy"));
+        assert!(notes[1].starts_with("the memory itself does not answer either"));
+        assert!(notes[1].contains("busy"));
+
+        let asleep = SilentBus {
+            error: "nobody",
+            settings: true,
+        };
+        let notes = search(&asleep).1;
+        assert!(notes[0].contains("nobody"));
+        assert_eq!(notes[1], "the memory itself answers: 51 0C");
     }
 
     #[test]

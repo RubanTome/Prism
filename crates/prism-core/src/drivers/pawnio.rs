@@ -138,7 +138,9 @@ impl Module {
         if result.is_ok() {
             Ok(())
         } else {
-            Err(failed("transfer", result))
+            // SAFETY: names are constants that end with a zero.
+            let name = unsafe { name.display() };
+            Err(failed(&format!("run {name}"), result))
         }
     }
 

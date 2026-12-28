@@ -81,7 +81,7 @@ fn look(app: &AppHandle, since: u64) {
         prism.detect(app);
         let _ = app.emit(DEVICES_EVENT, ());
     }
-    lock(&prism.notes).push(format!(
+    lock(&prism.memory).push(format!(
         "Corsair memory after {since} s: {} of {} sticks, {}",
         seen.answering,
         seen.expected,
