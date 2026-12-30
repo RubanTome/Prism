@@ -44,6 +44,8 @@ export interface LightingState {
   color_orders: Record<string, ColorOrder>;
   /** Extra milliseconds before a device shows a colour. */
   delays: Record<string, number>;
+  /** Percentage of red, green and blue a device keeps. */
+  balances: Record<string, Rgb>;
   modes: CustomMode[];
 }
 

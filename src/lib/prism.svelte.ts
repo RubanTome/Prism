@@ -1,7 +1,7 @@
 import { connect, type Backend } from "./api";
 import { t } from "./i18n";
 import { screens } from "./screens.svelte";
-import type { ColorOrder, CustomMode, DeviceInfo, Frame, HomeForm, HomeStatus, Lighting, LightingState, UpdateStatus } from "./types";
+import type { ColorOrder, CustomMode, DeviceInfo, Frame, HomeForm, HomeStatus, Lighting, LightingState, Rgb, UpdateStatus } from "./types";
 
 /** The engine sets the pace, 30 times a second. This only leaves it time to breathe. */
 const FRAME_INTERVAL = 10;
@@ -22,6 +22,7 @@ class Prism {
     led_counts: {},
     color_orders: {},
     delays: {},
+    balances: {},
     modes: [],
   });
   /** Id of the device being edited, or null for all of them. */
@@ -119,6 +120,14 @@ class Prism {
   setDelay(id: string, delay: number) {
     if (delay) this.lighting.delays[id] = delay;
     else delete this.lighting.delays[id];
+    this.#send();
+  }
+
+  setBalance(id: string, channel: number, percent: number) {
+    const balance: Rgb = [...(this.lighting.balances[id] ?? [100, 100, 100])];
+    balance[channel] = percent;
+    if (balance.every((p) => p === 100)) delete this.lighting.balances[id];
+    else this.lighting.balances[id] = balance;
     this.#send();
   }
 

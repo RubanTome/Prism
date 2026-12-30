@@ -31,6 +31,14 @@ impl Rgb {
         Self::BLACK.mix(self, factor)
     }
 
+    /// Keeps this percentage of each channel.
+    pub fn balance(self, [r, g, b]: [u8; 3]) -> Self {
+        let keep = |channel: u8, percent: u8| {
+            to_byte(f32::from(channel) / 255.0 * f32::from(percent) / 100.0)
+        };
+        Self::new(keep(self.r, r), keep(self.g, g), keep(self.b, b))
+    }
+
     /// Linear blend from `self` (0.0) to `other` (1.0).
     pub fn mix(self, other: Self, amount: f32) -> Self {
         let amount = amount.clamp(0.0, 1.0);
