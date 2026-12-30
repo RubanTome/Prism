@@ -10,7 +10,10 @@
 
 use super::{smbus::Smbus, Detection};
 use crate::{Device, DeviceError, DeviceInfo, DeviceKind, Provider, Rgb, Zone};
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 
 /// Attempts to read a controller that answers badly, since other programs
 /// use the same bus.
@@ -22,6 +25,15 @@ const ADDRESSES: std::ops::RangeInclusive<u8> = 0x58..=0x5F;
 /// Where the settings of the memory are. One byte is read when no controller
 /// answers, to know whether the whole bus is silent or only the lights.
 const SETTINGS: std::ops::RangeInclusive<u8> = 0x50..=0x57;
+/// The lights of the stick in slot 50 are at 58, and so on.
+const SETTINGS_TO_LIGHTS: u8 = 8;
+/// How long silent lights are asked again. After a cold start on some ASUS
+/// motherboards they only answer now and then, sometimes after thousands of
+/// questions (OpenRGB issue 1044). The first search must not delay Prism.
+const FIRST_PATIENCE: Duration = Duration::from_millis(100);
+const PATIENCE: Duration = Duration::from_secs(4);
+/// Whether `look` found lights: the search that follows must not miss them.
+static FOUND: AtomicBool = AtomicBool::new(false);
 /// The kind of memory: 0C for DDR4.
 const MEMORY_KIND: u8 = 0x02;
 const LEDS: usize = 10;
@@ -52,7 +64,8 @@ impl Provider for CorsairRam {
         use super::smbus::{access, open, Access};
         let modules = crate::scan::memory();
         // The bus is only probed when the firmware names a part that is known.
-        if !modules.iter().any(|m| is_supported(&m.part)) {
+        let expected = modules.iter().filter(|m| is_supported(&m.part)).count();
+        if expected == 0 {
             return Ok(Detection::default());
         }
         let note = |text: &str| Detection {
@@ -62,7 +75,7 @@ impl Provider for CorsairRam {
         match access() {
             Access::DriverMissing => Ok(note("PawnIO is not installed")),
             Access::AdminNeeded => Ok(note("administrator rights are needed")),
-            Access::Ready => Ok(connect(open()?)),
+            Access::Ready => Ok(connect(open()?, expected)),
         }
     }
 
@@ -75,7 +88,7 @@ impl Provider for CorsairRam {
 /// How many sticks answer now, out of those the firmware names, and what they
 /// said. None when there is nothing to wait for.
 ///
-/// The bus is often not ready yet when Windows starts.
+/// Insists for a few seconds, because the lights often sleep when Windows starts.
 #[cfg(windows)]
 pub fn look() -> Option<Look> {
     use super::smbus::{access, open, Access};
@@ -86,7 +99,8 @@ pub fn look() -> Option<Look> {
     }
     let (answering, notes) = match open() {
         Ok(bus) => {
-            let (sticks, notes) = search(&*bus);
+            let (sticks, notes) = search(&*bus, expected, PATIENCE);
+            FOUND.fetch_or(!sticks.is_empty(), Ordering::Relaxed);
             (sticks.len(), notes)
         }
         Err(e) => (0, vec![e.to_string()]),
@@ -114,8 +128,13 @@ pub fn is_supported(part: &str) -> bool {
         && part.contains("GX4M")
 }
 
-fn connect(bus: Box<dyn Smbus>) -> Detection {
-    let (sticks, notes) = search(&*bus);
+fn connect(bus: Box<dyn Smbus>, expected: usize) -> Detection {
+    let patience = if FOUND.load(Ordering::Relaxed) {
+        PATIENCE
+    } else {
+        FIRST_PATIENCE
+    };
+    let (sticks, notes) = search(&*bus, expected, patience);
     let mut found = Detection {
         notes,
         ..Default::default()
@@ -126,11 +145,13 @@ fn connect(bus: Box<dyn Smbus>) -> Detection {
     found
 }
 
-/// The addresses of the usable sticks, and what every address said.
-fn search(bus: &dyn Smbus) -> (Vec<u8>, Vec<String>) {
+/// The addresses of the usable sticks, and what every address said. Silent
+/// lights are asked again while fewer sticks than `expected` answer.
+fn search(bus: &dyn Smbus, expected: usize, patience: Duration) -> (Vec<u8>, Vec<String>) {
     let mut notes = Vec::new();
     let mut sticks = Vec::new();
     let mut silences = Vec::new();
+    let mut known = Vec::new();
     for address in ADDRESSES {
         let mut answer = identify(bus, address);
         for _ in 1..ATTEMPTS {
@@ -145,6 +166,9 @@ fn search(bus: &dyn Smbus) -> (Vec<u8>, Vec<String>) {
         match answer {
             Ok(Answer::Known(info)) => {
                 let usable = info.is_usable();
+                if info.intact {
+                    known.push(address);
+                }
                 let verdict = if usable { "ready" } else { "not supported" };
                 notes.push(format!("{address:02X} {verdict}, {}", info.describe()));
                 if usable {
@@ -158,12 +182,59 @@ fn search(bus: &dyn Smbus) -> (Vec<u8>, Vec<String>) {
             Err(e) => notes.push(format!("{address:02X}: {e}")),
         }
     }
-    if notes.is_empty() {
+    let silent = notes.is_empty();
+    if sticks.len() < expected {
+        // Only next to a stick that answers: other addresses are empty.
+        let sleepy = SETTINGS
+            .filter(|slot| bus.read_byte(*slot, MEMORY_KIND).is_ok())
+            .map(|slot| slot + SETTINGS_TO_LIGHTS)
+            .filter(|lights| !known.contains(lights))
+            .collect();
+        insist(bus, sleepy, patience, &mut sticks, &mut notes);
+        sticks.sort_unstable();
+    }
+    if silent && sticks.is_empty() {
         let reasons = describe_silences(&silences);
         notes.push(format!("no lighting controller answered: {reasons}"));
         notes.push(ask_the_memory(bus));
     }
     (sticks, notes)
+}
+
+/// Asks the lights at these addresses again until they answer clearly.
+fn insist(
+    bus: &dyn Smbus,
+    mut sleepy: Vec<u8>,
+    patience: Duration,
+    sticks: &mut Vec<u8>,
+    notes: &mut Vec<String>,
+) {
+    let start = Instant::now();
+    let mut questions = 0;
+    let mut unclear = 0;
+    while !sleepy.is_empty() && start.elapsed() < patience {
+        questions += 1;
+        sleepy.retain(|address| match identify(bus, *address) {
+            Ok(Answer::Known(info)) if info.is_usable() => {
+                notes.push(format!(
+                    "{address:02X} answered after {questions} questions, {}",
+                    info.describe()
+                ));
+                sticks.push(*address);
+                false
+            }
+            Ok(Answer::Silent(_)) => true,
+            _ => {
+                unclear += 1;
+                true
+            }
+        });
+    }
+    for address in sleepy {
+        notes.push(format!(
+            "{address:02X} asked {questions} times, {unclear} unclear answers in all"
+        ));
+    }
 }
 
 /// Whether the sticks answer elsewhere than at their lights. Only reads.
@@ -337,6 +408,8 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    const BRIEFLY: Duration = Duration::from_millis(20);
+
     type Writes = Arc<Mutex<Vec<(u8, u8, Vec<u8>)>>>;
 
     /// Two sticks, at 0x58 and 0x5A, that describe themselves.
@@ -425,7 +498,7 @@ mod tests {
     fn each_stick_receives_its_colors_in_one_block() {
         let bus = FakeBus::new(0x0101, 4);
         let writes = Arc::clone(&bus.writes);
-        let mut found = connect(Box::new(bus));
+        let mut found = connect(Box::new(bus), 2);
         assert_eq!(found.notes[0], "58 ready, 1B1C:0101 protocol 4");
         assert_eq!(found.devices[0].info().led_count(), 20);
         writes.lock().unwrap().clear();
@@ -448,7 +521,7 @@ mod tests {
     fn identifying_writes_nothing_else_than_the_question() {
         let bus = FakeBus::new(0x0100, 4);
         let writes = Arc::clone(&bus.writes);
-        connect(Box::new(bus));
+        connect(Box::new(bus), 2);
         for (address, register, _) in writes.lock().unwrap().iter() {
             assert!([0x58, 0x5A].contains(address));
             assert!([DEVICE_INFO, BINARY_START].contains(register));
@@ -459,7 +532,7 @@ mod tests {
     fn a_disturbed_answer_is_asked_for_again() {
         let bus = FakeBus::new(0x0100, 4);
         *bus.disturbed.lock().unwrap() = ATTEMPTS - 1;
-        assert_eq!(search(&bus).0, [0x58, 0x5A]);
+        assert_eq!(search(&bus, 2, BRIEFLY).0, [0x58, 0x5A]);
     }
 
     /// A bus where every read fails, except those of the settings of the memory.
@@ -491,7 +564,7 @@ mod tests {
             error: "busy",
             settings: false,
         };
-        let (sticks, notes) = search(&blocked);
+        let (sticks, notes) = search(&blocked, 2, BRIEFLY);
         assert!(sticks.is_empty());
         assert_eq!(notes.len(), 2);
         assert!(notes[0].starts_with("no lighting controller answered"));
@@ -503,16 +576,92 @@ mod tests {
             error: "nobody",
             settings: true,
         };
-        let notes = search(&asleep).1;
-        assert!(notes[0].contains("nobody"));
-        assert_eq!(notes[1], "the memory itself answers: 51 0C");
+        let notes = search(&asleep, 2, BRIEFLY).1;
+        assert_eq!(notes.len(), 3);
+        assert!(notes[0].starts_with("59 asked "));
+        assert!(notes[1].contains("nobody"));
+        assert_eq!(notes[2], "the memory itself answers: 51 0C");
+    }
+
+    /// Two sticks in slots 52 and 53, whose lights first stay silent, then give
+    /// nonsense, as after a cold start on some ASUS motherboards.
+    struct SleepyBus {
+        lights: FakeBus,
+        silences: Mutex<usize>,
+        nonsense: Mutex<usize>,
+    }
+
+    fn sleepy(silences: usize, nonsense: usize) -> SleepyBus {
+        SleepyBus {
+            lights: FakeBus::new(0x0101, 4),
+            silences: Mutex::new(silences),
+            nonsense: Mutex::new(nonsense),
+        }
+    }
+
+    impl SleepyBus {
+        fn counts_down(count: &Mutex<usize>) -> bool {
+            let mut count = count.lock().unwrap();
+            let left = *count > 0;
+            *count = count.saturating_sub(1);
+            left
+        }
+    }
+
+    impl Smbus for SleepyBus {
+        fn read_byte(&self, address: u8, register: u8) -> Result<u8, DeviceError> {
+            match address {
+                0x52 | 0x53 => Ok(0x0C),
+                0x5A | 0x5B if Self::counts_down(&self.silences) => {
+                    Err(DeviceError::Io("nobody".into()))
+                }
+                0x5A | 0x5B if Self::counts_down(&self.nonsense) => Ok(0xFF),
+                0x5A | 0x5B => self.lights.read_byte(0x58, register),
+                _ => Err(DeviceError::Io("nobody".into())),
+            }
+        }
+
+        fn write_byte(&self, address: u8, register: u8, value: u8) -> Result<(), DeviceError> {
+            assert!([0x5A, 0x5B].contains(&address));
+            assert_eq!(*self.nonsense.lock().unwrap(), 0, "not identified yet");
+            self.lights.write_byte(address, register, value)
+        }
+
+        fn write_block(&self, _: u8, _: u8, _: &[u8]) -> Result<(), DeviceError> {
+            panic!("no colour may be sent while searching");
+        }
+    }
+
+    #[test]
+    fn sleepy_lights_are_asked_until_they_answer() {
+        let (sticks, notes) = search(&sleepy(20_000, 50), 2, Duration::from_secs(20));
+        assert_eq!(sticks, [0x5A, 0x5B]);
+        assert!(notes.iter().any(|n| n.starts_with("5A answered after ")));
+        assert!(notes.iter().any(|n| n.starts_with("5B answered after ")));
+    }
+
+    #[test]
+    fn nonsense_is_not_taken_for_an_answer() {
+        let (sticks, _) = search(&sleepy(0, 200), 2, Duration::from_secs(20));
+        assert_eq!(sticks, [0x5A, 0x5B]);
+    }
+
+    #[test]
+    fn asking_again_ends_when_nothing_answers() {
+        let (sticks, notes) = search(&sleepy(usize::MAX, 0), 2, BRIEFLY);
+        assert!(sticks.is_empty());
+        assert!(notes.iter().any(|n| n.starts_with("5A asked ")));
+        assert_eq!(
+            notes.last().unwrap(),
+            "the memory itself answers: 52 0C, 53 0C"
+        );
     }
 
     #[test]
     fn an_unknown_controller_is_reported_and_never_written_to() {
         let mut bus = FakeBus::new(0x0100, 4);
         bus.family = 0x00;
-        let (sticks, notes) = search(&bus);
+        let (sticks, notes) = search(&bus, 2, BRIEFLY);
         assert!(sticks.is_empty());
         assert_eq!(notes, ["58 unknown, 00 04", "5A unknown, 00 04"]);
         assert!(bus.writes.lock().unwrap().is_empty());
@@ -523,7 +672,7 @@ mod tests {
         let mut damaged = FakeBus::new(0x0100, 4);
         damaged.checksum ^= 1;
         for bus in [FakeBus::new(0x0100, 3), FakeBus::new(0x0700, 4), damaged] {
-            let found = connect(Box::new(bus));
+            let found = connect(Box::new(bus), 2);
             assert!(found.devices.is_empty());
             assert!(found.notes[0].contains("not supported"));
         }
