@@ -47,8 +47,8 @@ pub fn status() -> ExitCode {
     })
 }
 
-/// Lights the sticks that did not answer when Prism started. When it starts
-/// with Windows, the memory bus is often not ready yet.
+/// Lights the sticks that did not answer when Prism started. After a cold start,
+/// their lights may sleep until they are asked many times.
 pub fn watch(app: AppHandle) {
     if !matches!(needs(), Some(Access::Ready)) {
         return;
