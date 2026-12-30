@@ -11,11 +11,14 @@
 
   const MAX_PALETTE = 8;
   const MAX_DELAY = 1000;
+  const MIN_BALANCE = 20;
+  const tints = ["#ff5a5a", "#4fdc7c", "#5a8cff"];
   const orders: ColorOrder[] = ["rgb", "rbg", "grb", "gbr", "brg", "bgr"];
 
   const light = $derived(prism.current);
   const device = $derived(prism.devices.find((d) => d.id === prism.selected));
   const delay = $derived(device ? (prism.lighting.delays[device.id] ?? 0) : 0);
+  const balance = $derived((device && prism.lighting.balances[device.id]) || [100, 100, 100]);
   const lcd = $derived(screens.of(device?.id));
   /** The tab of the devices that have both lights and a screen. */
   let tab = $state<"lights" | "screen">("lights");
@@ -238,6 +241,16 @@
             </select>
             <small class="hint">{t.colorOrderHint}</small>
           </label>
+          <fieldset class="balance">
+            <legend>{t.balance}</legend>
+            {#each t.channels as channel, i (channel)}
+              <label class="slider" style:--tint={tints[i]}>
+                <span>{channel}<output>{balance[i]} %</output></span>
+                <input type="range" min={MIN_BALANCE} max="100" step="1" value={balance[i]} style:--fill={(balance[i] - MIN_BALANCE) / (100 - MIN_BALANCE)} oninput={(e) => prism.setBalance(device.id, i, e.currentTarget.valueAsNumber)} />
+              </label>
+            {/each}
+            <small class="hint">{t.balanceHint}</small>
+          </fieldset>
         {/if}
       </details>
     {/if}
@@ -414,7 +427,7 @@
   details[open] summary::after {
     rotate: 225deg;
   }
-  details > label {
+  details > :is(label, fieldset) {
     margin-top: 16px;
   }
   h2 {
@@ -499,6 +512,17 @@
     grid-template-columns: 1fr auto;
     align-items: center;
     gap: 9px;
+    font-weight: 540;
+  }
+  .balance {
+    display: grid;
+    gap: 9px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .balance legend {
+    padding: 0 0 9px;
     font-weight: 540;
   }
   .order small {

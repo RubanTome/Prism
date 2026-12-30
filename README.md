@@ -55,7 +55,8 @@ The screenshots show the real interface with simulated devices.
 ### One device at a time
 
 Select a device to give it its own effect. Its settings hold what only you can know: how many LEDs are plugged into an
-ARGB header, the color order of a strip that shows the wrong colors, or a delay for a device that is ahead.
+ARGB header, the color order of a strip that shows the wrong colors, a color balance for LEDs with another tint, or a
+delay for a device that is ahead.
 
 <img src="docs/images/device.webp" alt="The liquid cooler is selected and shines orange while every other device stays blue" width="100%">
 
@@ -257,6 +258,13 @@ just stays lit.
 
 Its LEDs use another color order. Select the device, open **Device settings**, pick a red, then try each color order until
 it matches.
+</details>
+
+<details>
+<summary><b>The same color looks slightly different on one device.</b></summary>
+
+Prism sends the same values everywhere, but LEDs do not all have the same tint or brightness. Pick white for everything,
+select the device that differs, open **Device settings**, and lower the channel that stands out in **Color balance**.
 </details>
 
 <details>

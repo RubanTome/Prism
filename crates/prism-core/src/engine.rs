@@ -23,6 +23,9 @@ const LAST_RETRY: Duration = Duration::from_secs(2);
 const REPORTED_FAILURES: u32 = 3;
 /// Longest delay the user can give a device.
 const MAX_DELAY_MS: u32 = 1000;
+/// Least the user can keep of a channel, in percent, so that no light vanishes.
+const MIN_BALANCE: u8 = 20;
+const FULL_BALANCE: [u8; 3] = [100; 3];
 /// A device slower than this does not hold the others back any further.
 const MAX_LAG: Duration = Duration::from_millis(300);
 const MAX_NAME: usize = 40;
@@ -52,6 +55,9 @@ pub struct LightingState {
     /// Device id to extra milliseconds before it shows a colour, for the devices
     /// that are ahead of the others.
     pub delays: BTreeMap<String, u32>,
+    /// Device id to the percentage it keeps of red, green and blue, since the
+    /// same values do not look the same on every kind of LED.
+    pub balances: BTreeMap<String, [u8; 3]>,
     pub modes: Vec<CustomMode>,
 }
 
@@ -65,6 +71,7 @@ impl Default for LightingState {
             led_counts: BTreeMap::new(),
             color_orders: BTreeMap::new(),
             delays: BTreeMap::new(),
+            balances: BTreeMap::new(),
             modes: Vec::new(),
         }
     }
@@ -79,6 +86,9 @@ impl LightingState {
             .collect();
         for delay in self.delays.values_mut() {
             *delay = (*delay).min(MAX_DELAY_MS);
+        }
+        for percent in self.balances.values_mut().flatten() {
+            *percent = (*percent).clamp(MIN_BALANCE, 100);
         }
         for mode in &mut self.modes {
             mode.name = mode.name.trim().chars().take(MAX_NAME).collect();
@@ -173,7 +183,7 @@ impl Frames {
 }
 
 enum Command {
-    Set(LightingState),
+    Set(Box<LightingState>),
     Resend(DeviceKind),
     Stop,
 }
@@ -218,7 +228,9 @@ impl Engine {
 
     pub fn set_state(&self, state: LightingState) {
         // Sending only fails once the thread has stopped, when nothing is left to light.
-        let _ = self.commands.send(Command::Set(state.sanitized()));
+        let _ = self
+            .commands
+            .send(Command::Set(Box::new(state.sanitized())));
     }
 
     /// Sends the current colours again to devices that may have missed them.
@@ -477,7 +489,7 @@ fn run(
         // Dragging a slider queues many states: only the newest one matters.
         for command in first.into_iter().chain(commands.try_iter()) {
             match command {
-                Command::Set(new) => state = new,
+                Command::Set(new) => state = *new,
                 Command::Resend(kind) => slots
                     .iter_mut()
                     .filter(|slot| slot.info.kind == kind)
@@ -529,7 +541,15 @@ fn render(
             .get(&slot.info.id)
             .copied()
             .unwrap_or_default();
-        let arranged: Vec<Rgb> = colors.iter().map(|c| order.arrange(*c)).collect();
+        let balance = state
+            .balances
+            .get(&slot.info.id)
+            .copied()
+            .unwrap_or(FULL_BALANCE);
+        let arranged: Vec<Rgb> = colors
+            .iter()
+            .map(|c| order.arrange(c.balance(balance)))
+            .collect();
         if arranged == slot.sent {
             continue;
         }
@@ -544,7 +564,7 @@ fn render(
             }
             job.colors.push_back((due, arranged.clone()));
         });
-        // The window shows the colours people should see, whatever the order.
+        // The window shows the colours people should see, whatever the order and the balance.
         shown.push((slot.info.id.clone(), colors));
         slot.sent = arranged;
     }
@@ -891,6 +911,36 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(engine.frame()["a"], vec![Rgb::new(1, 2, 3); 4]);
+    }
+
+    #[test]
+    fn a_balance_changes_what_one_device_receives_but_not_what_is_shown() {
+        let (plain, untouched) = timed_probe("plain", 0);
+        let (tuned, log) = timed_probe("tuned", 0);
+        let white = Rgb::new(255, 255, 255);
+        let mut state = LightingState {
+            shared: solid(white),
+            ..Default::default()
+        };
+        // The balance is about the light, so it comes before the channel order.
+        state.balances.insert("tuned".into(), [100, 80, 60]);
+        state.color_orders.insert("tuned".into(), ColorOrder::Bgr);
+        let engine = Engine::start(vec![plain, tuned], state);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lock(&log).is_empty() || lock(&untouched).is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(lock(&log)[0].1, Rgb::new(153, 204, 255));
+        assert_eq!(lock(&untouched)[0].1, white);
+        assert_eq!(engine.frame()["tuned"], vec![white; 4]);
+    }
+
+    #[test]
+    fn a_balance_never_puts_a_channel_out() {
+        let mut state = LightingState::default();
+        state.balances.insert("a".into(), [0, 50, 200]);
+        assert_eq!(state.sanitized().balances["a"], [MIN_BALANCE, 50, 100]);
     }
 
     #[test]

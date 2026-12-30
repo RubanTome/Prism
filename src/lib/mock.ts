@@ -32,6 +32,7 @@ let lighting: LightingState = {
   led_counts: {},
   color_orders: {},
   delays: {},
+  balances: {},
   modes: [],
 };
 
