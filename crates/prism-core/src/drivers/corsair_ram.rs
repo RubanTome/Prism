@@ -11,6 +11,7 @@
 use super::{smbus::Smbus, Detection};
 use crate::{Device, DeviceError, DeviceInfo, DeviceKind, Provider, Rgb, Zone};
 use std::{
+    cell::Cell,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -32,6 +33,9 @@ const SETTINGS_TO_LIGHTS: u8 = 8;
 /// questions (OpenRGB issue 1044). The first search must not delay Prism.
 const FIRST_PATIENCE: Duration = Duration::from_millis(100);
 const PATIENCE: Duration = Duration::from_secs(4);
+/// How long one transfer is tried. After a cold start, a ROG STRIX X570-F let
+/// about 1 in 25 through, while identifying a stick takes 37 in a row.
+const TRANSFER_PATIENCE: Duration = Duration::from_millis(50);
 /// Whether `look` found lights: the search that follows must not miss them.
 static FOUND: AtomicBool = AtomicBool::new(false);
 /// The kind of memory: 0C for DDR4.
@@ -128,7 +132,7 @@ pub fn is_supported(part: &str) -> bool {
         && part.contains("GX4M")
 }
 
-fn connect(bus: Box<dyn Smbus>, expected: usize) -> Detection {
+fn connect(bus: Box<dyn Smbus + Send>, expected: usize) -> Detection {
     let patience = if FOUND.load(Ordering::Relaxed) {
         PATIENCE
     } else {
@@ -204,20 +208,22 @@ fn search(bus: &dyn Smbus, expected: usize, patience: Duration) -> (Vec<u8>, Vec
 /// Asks the lights at these addresses again until they answer clearly.
 fn insist(
     bus: &dyn Smbus,
-    mut sleepy: Vec<u8>,
+    sleepy: Vec<u8>,
     patience: Duration,
     sticks: &mut Vec<u8>,
     notes: &mut Vec<String>,
 ) {
     let start = Instant::now();
-    let mut questions = 0;
-    let mut unclear = 0;
+    let mut sleepy: Vec<_> = sleepy
+        .into_iter()
+        .map(|address| (address, Stubborn::new(bus), 0))
+        .collect();
     while !sleepy.is_empty() && start.elapsed() < patience {
-        questions += 1;
-        sleepy.retain(|address| match identify(bus, *address) {
+        sleepy.retain_mut(|(address, bus, unclear)| match identify(bus, *address) {
             Ok(Answer::Known(info)) if info.is_usable() => {
                 notes.push(format!(
-                    "{address:02X} answered after {questions} questions, {}",
+                    "{address:02X} answered after {}, {}",
+                    bus.describe(),
                     info.describe()
                 ));
                 sticks.push(*address);
@@ -225,15 +231,71 @@ fn insist(
             }
             Ok(Answer::Silent(_)) => true,
             _ => {
-                unclear += 1;
+                *unclear += 1;
                 true
             }
         });
     }
-    for address in sleepy {
+    for (address, bus, unclear) in sleepy {
         notes.push(format!(
-            "{address:02X} asked {questions} times, {unclear} unclear answers in all"
+            "{address:02X} asked in vain, {}, {unclear} unclear answers",
+            bus.describe()
         ));
+    }
+}
+
+/// A bus that tries each refused transfer again for a short while. Only for
+/// addresses where a stick is known to be.
+struct Stubborn<'a> {
+    bus: &'a dyn Smbus,
+    tried: Cell<u32>,
+    refused: Cell<u32>,
+}
+
+impl<'a> Stubborn<'a> {
+    fn new(bus: &'a dyn Smbus) -> Self {
+        Self {
+            bus,
+            tried: Cell::new(0),
+            refused: Cell::new(0),
+        }
+    }
+
+    fn describe(&self) -> String {
+        let (refused, tried) = (self.refused.get(), self.tried.get());
+        format!("{refused} of {tried} transfers refused")
+    }
+
+    fn until_accepted<T>(
+        &self,
+        transfer: impl Fn() -> Result<T, DeviceError>,
+    ) -> Result<T, DeviceError> {
+        let start = Instant::now();
+        loop {
+            self.tried.set(self.tried.get() + 1);
+            let result = transfer();
+            if result.is_ok() {
+                return result;
+            }
+            self.refused.set(self.refused.get() + 1);
+            if start.elapsed() >= TRANSFER_PATIENCE {
+                return result;
+            }
+        }
+    }
+}
+
+impl Smbus for Stubborn<'_> {
+    fn read_byte(&self, address: u8, register: u8) -> Result<u8, DeviceError> {
+        self.until_accepted(|| self.bus.read_byte(address, register))
+    }
+
+    fn write_byte(&self, address: u8, register: u8, value: u8) -> Result<(), DeviceError> {
+        self.until_accepted(|| self.bus.write_byte(address, register, value))
+    }
+
+    fn write_block(&self, address: u8, register: u8, bytes: &[u8]) -> Result<(), DeviceError> {
+        self.until_accepted(|| self.bus.write_block(address, register, bytes))
     }
 }
 
@@ -348,12 +410,12 @@ fn crc8(bytes: &[u8]) -> u8 {
 /// Every stick together, so they always change at the same time.
 struct Memory {
     info: DeviceInfo,
-    bus: Box<dyn Smbus>,
+    bus: Box<dyn Smbus + Send>,
     sticks: Vec<u8>,
 }
 
 impl Memory {
-    fn new(bus: Box<dyn Smbus>, sticks: Vec<u8>) -> Self {
+    fn new(bus: Box<dyn Smbus + Send>, sticks: Vec<u8>) -> Self {
         Self {
             info: DeviceInfo {
                 id: "corsair-ram".into(),
@@ -385,8 +447,9 @@ impl Device for Memory {
     }
 
     fn apply(&mut self, colors: &[Rgb]) -> Result<(), DeviceError> {
+        let bus = Stubborn::new(&*self.bus);
         for (address, colors) in self.sticks.iter().zip(colors.chunks(LEDS)) {
-            self.bus.write_block(*address, COLORS, &packet(colors))?;
+            bus.write_block(*address, COLORS, &packet(colors))?;
         }
         Ok(())
     }
@@ -655,6 +718,71 @@ mod tests {
             notes.last().unwrap(),
             "the memory itself answers: 52 0C, 53 0C"
         );
+    }
+
+    /// Two sticks in slots 52 and 53, whose lights refuse 24 transfers out of
+    /// 25, whatever they are, as in a report from a ROG STRIX X570-F.
+    struct FaintBus {
+        lights: FakeBus,
+        transfers: Mutex<usize>,
+    }
+
+    impl FaintBus {
+        fn new() -> Self {
+            Self {
+                lights: FakeBus::new(0x0101, 4),
+                transfers: Mutex::default(),
+            }
+        }
+
+        fn passes(&self) -> Result<(), DeviceError> {
+            let mut transfers = self.transfers.lock().unwrap();
+            *transfers += 1;
+            if transfers.is_multiple_of(25) {
+                Ok(())
+            } else {
+                Err(DeviceError::Io("nobody".into()))
+            }
+        }
+    }
+
+    impl Smbus for FaintBus {
+        fn read_byte(&self, address: u8, register: u8) -> Result<u8, DeviceError> {
+            match address {
+                0x52 | 0x53 => Ok(0x0C),
+                0x5A | 0x5B => {
+                    self.passes()?;
+                    self.lights.read_byte(0x58, register)
+                }
+                _ => Err(DeviceError::Io("nobody".into())),
+            }
+        }
+
+        fn write_byte(&self, address: u8, register: u8, value: u8) -> Result<(), DeviceError> {
+            assert!([0x5A, 0x5B].contains(&address));
+            self.passes()?;
+            self.lights.write_byte(address, register, value)
+        }
+
+        fn write_block(&self, address: u8, register: u8, bytes: &[u8]) -> Result<(), DeviceError> {
+            self.passes()?;
+            self.lights.write_block(address, register, bytes)
+        }
+    }
+
+    #[test]
+    fn lights_that_refuse_most_transfers_are_found_and_colored() {
+        let bus = FaintBus::new();
+        let writes = Arc::clone(&bus.lights.writes);
+        let mut found = connect(Box::new(bus), 2);
+        assert_eq!(found.devices.len(), 1, "{:?}", found.notes);
+        assert_eq!(found.devices[0].info().led_count(), 20);
+        writes.lock().unwrap().clear();
+
+        found.devices[0].apply(&[Rgb::new(1, 2, 3); 20]).unwrap();
+        let writes = writes.lock().unwrap();
+        let sent: Vec<_> = writes.iter().map(|w| (w.0, w.1)).collect();
+        assert_eq!(sent, [(0x5A, COLORS), (0x5B, COLORS)]);
     }
 
     #[test]

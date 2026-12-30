@@ -7,7 +7,7 @@
 use crate::DeviceError;
 
 /// The transfers drivers need, replaceable in tests.
-pub trait Smbus: Send {
+pub trait Smbus {
     fn read_byte(&self, address: u8, register: u8) -> Result<u8, DeviceError>;
     fn write_byte(&self, address: u8, register: u8, value: u8) -> Result<(), DeviceError>;
     /// Sends 1 to 32 bytes at once.
@@ -78,7 +78,7 @@ mod windows_bus {
 
     struct MemoryBus(Module);
 
-    pub fn open() -> Result<Box<dyn Smbus>, DeviceError> {
+    pub fn open() -> Result<Box<dyn Smbus + Send>, DeviceError> {
         let module = Module::open(MODULE, w!(r"Global\Access_SMBUS.HTP.Method"))?;
         Ok(Box::new(MemoryBus(module)))
     }
