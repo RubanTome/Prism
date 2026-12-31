@@ -12,6 +12,22 @@ pub trait Smbus {
     fn write_byte(&self, address: u8, register: u8, value: u8) -> Result<(), DeviceError>;
     /// Sends 1 to 32 bytes at once.
     fn write_block(&self, address: u8, register: u8, bytes: &[u8]) -> Result<(), DeviceError>;
+    /// The speed other programs find the bus at, in hertz. None when unknown.
+    fn speed(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// The usual speed of these chipsets, in hertz. Some firmware sets a much higher
+/// one, which the settings of the memory follow, but not its lights.
+#[cfg_attr(not(windows), allow(dead_code))]
+const SPEED: u64 = 93_750;
+
+/// The speed to set again after a transfer, if it was another one that the
+/// module accepts.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn to_restore(before: u64) -> Option<u64> {
+    (before != SPEED && (65_000..=1_000_000).contains(&before)).then_some(before)
 }
 
 #[cfg(windows)]
@@ -42,7 +58,7 @@ fn pack(bytes: &[u8]) -> [u64; 5] {
 
 #[cfg(windows)]
 mod windows_bus {
-    use super::{pack, Access, Smbus};
+    use super::{pack, to_restore, Access, Smbus, SPEED};
     use crate::{
         drivers::pawnio::{library, Module},
         DeviceError,
@@ -62,6 +78,8 @@ mod windows_bus {
     const READ: u64 = 1;
     const BYTE_DATA: u64 = 2;
     const BLOCK_DATA: u64 = 5;
+    /// Asks for the speed without changing it: -1 for the module.
+    const SAME_SPEED: u64 = u64::MAX;
 
     /// Looks without touching the bus.
     pub fn access() -> Access {
@@ -90,11 +108,23 @@ mod windows_bus {
             Ok(old[0])
         }
 
-        /// One transfer on the memory port, while no other program uses the bus.
+        /// Sets the speed of the bus, and returns the one before.
+        fn set_speed(&self, speed: u64) -> Result<u64, DeviceError> {
+            let mut old = [0];
+            self.0.call(s!("ioctl_clock_freq"), &[speed], &mut old)?;
+            Ok(old[0])
+        }
+
+        /// One transfer on the memory port at the usual speed, while no other
+        /// program uses the bus. Both are then put back for the others.
         fn transfer(&self, input: &[u64], output: &mut [u64]) -> Result<(), DeviceError> {
             self.0.alone(|| {
                 let old = self.select(MEMORY_PORT)?;
+                let speed = self.set_speed(SPEED);
                 let result = self.0.call(s!("ioctl_smbus_xfer"), input, output);
+                if let Some(speed) = speed.ok().and_then(to_restore) {
+                    let _ = self.set_speed(speed);
+                }
                 if old != MEMORY_PORT {
                     self.select(old)?;
                 }
@@ -104,6 +134,10 @@ mod windows_bus {
     }
 
     impl Smbus for MemoryBus {
+        fn speed(&self) -> Option<u64> {
+            self.0.alone(|| self.set_speed(SAME_SPEED)).ok()
+        }
+
         fn read_byte(&self, address: u8, register: u8) -> Result<u8, DeviceError> {
             let mut output = [0; 5];
             let input = [address.into(), READ, register.into(), BYTE_DATA];
@@ -145,6 +179,15 @@ mod tests {
         assert_eq!(packed[1..], [8, 0, 0, 0]);
         let full: Vec<u8> = (1..=32).collect();
         assert_eq!(pack(&full)[4], 32);
+    }
+
+    #[test]
+    fn only_another_speed_is_put_back() {
+        assert_eq!(to_restore(SPEED), None);
+        assert_eq!(to_restore(400_000), Some(400_000));
+        // The module gives 0 when the firmware set nothing, and refuses it.
+        assert_eq!(to_restore(0), None);
+        assert_eq!(to_restore(16_500_000), None);
     }
 
     #[cfg(windows)]

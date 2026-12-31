@@ -4,8 +4,7 @@
 //! (CalcProgrammer1) and Erik Gilling (konkers).
 //! SPDX-License-Identifier: GPL-2.0-or-later
 //!
-//! Only the live color registers are written, and the one that wakes up lights
-//! that refuse commands after a power cut. Sticks with an older protocol
+//! Only the live color registers are written. Sticks with an older protocol
 //! can only be colored by saving to their permanent memory, so they are left
 //! alone.
 
@@ -43,20 +42,7 @@ static FOUND: AtomicBool = AtomicBool::new(false);
 const MEMORY_KIND: u8 = 0x02;
 const LEDS: usize = 10;
 
-/// After a power cut, the lights seem to stay in their bootloader: they say what
-/// they are, but refuse every command until they are switched to normal mode.
-/// iCUE wakes them up too. OpenRGB names this register, without using it.
-const SWITCH_MODE: u8 = 0x23;
-/// The only value ever written there: the other one starts the bootloader.
-const NORMAL_MODE: u8 = 0x01;
-/// Refusals in a row that tell stuck lights from a busy bus.
-const STUCK_ROUNDS: usize = 2;
-/// How often one search wakes the same lights up, and the time they get to start.
-const WAKES: usize = 2;
-const WAKE_TIME: Duration = Duration::from_millis(300);
-
 const BINARY_START: u8 = 0x21;
-const STATUS: u8 = 0x30;
 const COLORS: u8 = 0x31;
 const BINARY_DATA: u8 = 0x40;
 const FAMILY: u8 = 0x43;
@@ -196,9 +182,7 @@ fn search(bus: &dyn Smbus, expected: usize, patience: Duration) -> (Vec<u8>, Vec
             Ok(Answer::Unknown(family, model)) => {
                 notes.push(format!("{address:02X} unknown, {family:02X} {model}"));
             }
-            Ok(Answer::Silent(reason) | Answer::Stuck(reason)) => {
-                silences.push((address, reason));
-            }
+            Ok(Answer::Silent(reason)) => silences.push((address, reason)),
             Err(e) => notes.push(format!("{address:02X}: {e}")),
         }
     }
@@ -212,6 +196,9 @@ fn search(bus: &dyn Smbus, expected: usize, patience: Duration) -> (Vec<u8>, Vec
             .collect();
         insist(bus, sleepy, patience, &mut sticks, &mut notes);
         sticks.sort_unstable();
+    }
+    if let Some(speed) = bus.speed() {
+        notes.push(format!("the bus was at {} kHz", speed / 1000));
     }
     if silent && sticks.is_empty() {
         let reasons = describe_silences(&silences);
@@ -232,80 +219,31 @@ fn insist(
     let start = Instant::now();
     let mut sleepy: Vec<_> = sleepy
         .into_iter()
-        .map(|address| Sleeper {
-            address,
-            bus: Stubborn::new(bus),
-            unclear: 0,
-            stuck: 0,
-            wakes: 0,
-        })
+        .map(|address| (address, Stubborn::new(bus), 0))
         .collect();
     while !sleepy.is_empty() && start.elapsed() < patience {
-        sleepy.retain_mut(|sleeper| match identify(&sleeper.bus, sleeper.address) {
+        sleepy.retain_mut(|(address, bus, unclear)| match identify(bus, *address) {
             Ok(Answer::Known(info)) if info.is_usable() => {
                 notes.push(format!(
-                    "{:02X} answered after {}, {}",
-                    sleeper.address,
-                    sleeper.bus.describe(),
+                    "{address:02X} answered after {}, {}",
+                    bus.describe(),
                     info.describe()
                 ));
-                sticks.push(sleeper.address);
+                sticks.push(*address);
                 false
             }
             Ok(Answer::Silent(_)) => true,
-            Ok(Answer::Stuck(_)) => {
-                sleeper.stuck += 1;
-                if sleeper.stuck >= STUCK_ROUNDS && sleeper.wakes < WAKES {
-                    notes.push(sleeper.wake());
-                }
-                true
-            }
             _ => {
-                sleeper.unclear += 1;
-                sleeper.stuck = 0;
+                *unclear += 1;
                 true
             }
         });
     }
-    for sleeper in sleepy {
+    for (address, bus, unclear) in sleepy {
         notes.push(format!(
-            "{:02X} asked in vain, {}, commands refused {} times in a row, {} unclear answers",
-            sleeper.address,
-            sleeper.bus.describe(),
-            sleeper.stuck,
-            sleeper.unclear
+            "{address:02X} asked in vain, {}, {unclear} unclear answers",
+            bus.describe()
         ));
-    }
-}
-
-/// Lights that do not answer clearly yet.
-struct Sleeper<'a> {
-    address: u8,
-    bus: Stubborn<'a>,
-    unclear: usize,
-    /// Times in a row they said what they are, then refused the next command.
-    stuck: usize,
-    wakes: usize,
-}
-
-impl Sleeper<'_> {
-    /// Switches the lights to normal mode, and tells what they said.
-    fn wake(&mut self) -> String {
-        let status = match self.bus.read_byte(self.address, STATUS) {
-            Ok(status) => format!("{status:02X}"),
-            Err(_) => "refused".into(),
-        };
-        let switched = self.bus.write_byte(self.address, SWITCH_MODE, NORMAL_MODE);
-        self.wakes += 1;
-        self.stuck = 0;
-        let verdict = match switched {
-            Ok(()) => {
-                std::thread::sleep(WAKE_TIME);
-                "woken up"
-            }
-            Err(_) => "refused to wake up",
-        };
-        format!("{:02X} {verdict}, status {status}", self.address)
     }
 }
 
@@ -402,8 +340,6 @@ enum Answer {
     /// Usually an empty address, but also a bus that does not work.
     Silent(String),
     Known(Identity),
-    /// Lights of a known family and model that refuse the first command.
-    Stuck(String),
     /// Something else, with its family and model. Nothing is written to it.
     Unknown(u8, String),
 }
@@ -447,9 +383,7 @@ fn identify(bus: &dyn Smbus, address: u8) -> Result<Answer, DeviceError> {
         let model = model.map_or_else(|e| e.to_string(), |model| format!("{model:02X}"));
         return Ok(Answer::Unknown(family, model));
     }
-    if let Err(e) = bus.write_byte(address, DEVICE_INFO, 0) {
-        return Ok(Answer::Stuck(e.to_string()));
-    }
+    bus.write_byte(address, DEVICE_INFO, 0)?;
     bus.write_byte(address, BINARY_START, 0)?;
     let mut info = [0; 32];
     for byte in &mut info {
@@ -852,92 +786,6 @@ mod tests {
         let writes = writes.lock().unwrap();
         let sent: Vec<_> = writes.iter().map(|w| (w.0, w.1)).collect();
         assert_eq!(sent, [(0x5A, COLORS), (0x5B, COLORS)]);
-    }
-
-    /// Two sticks in slots 52 and 53, whose lights only say what they are until
-    /// they are switched to normal mode, as in a report from a ROG STRIX X570-F.
-    struct StuckBus {
-        lights: FakeBus,
-        /// Whether the switch to normal mode works.
-        wakes: bool,
-        awake: Mutex<Vec<u8>>,
-        switches: Arc<Mutex<Vec<(u8, u8)>>>,
-    }
-
-    impl StuckBus {
-        fn new(wakes: bool) -> Self {
-            Self {
-                lights: FakeBus::new(0x0101, 4),
-                wakes,
-                awake: Mutex::default(),
-                switches: Arc::default(),
-            }
-        }
-
-        fn answers(&self, address: u8) -> Result<(), DeviceError> {
-            if self.awake.lock().unwrap().contains(&address) {
-                Ok(())
-            } else {
-                Err(DeviceError::Io("nobody".into()))
-            }
-        }
-    }
-
-    impl Smbus for StuckBus {
-        fn read_byte(&self, address: u8, register: u8) -> Result<u8, DeviceError> {
-            match (address, register) {
-                (0x52 | 0x53, _) => Ok(0x0C),
-                (0x5A | 0x5B, FAMILY | MODEL) => self.lights.read_byte(0x58, register),
-                _ => {
-                    self.answers(address)?;
-                    self.lights.read_byte(0x58, register)
-                }
-            }
-        }
-
-        fn write_byte(&self, address: u8, register: u8, value: u8) -> Result<(), DeviceError> {
-            if register == SWITCH_MODE {
-                self.switches.lock().unwrap().push((address, value));
-                if self.wakes {
-                    self.awake.lock().unwrap().push(address);
-                }
-                return Ok(());
-            }
-            self.answers(address)?;
-            self.lights.write_byte(address, register, value)
-        }
-
-        fn write_block(&self, _: u8, _: u8, _: &[u8]) -> Result<(), DeviceError> {
-            panic!("no colour may be sent while searching");
-        }
-    }
-
-    #[test]
-    fn stuck_lights_are_switched_to_normal_mode() {
-        let bus = StuckBus::new(true);
-        let (sticks, notes) = search(&bus, 2, Duration::from_secs(20));
-        assert_eq!(sticks, [0x5A, 0x5B], "{notes:?}");
-        assert_eq!(*bus.switches.lock().unwrap(), [(0x5A, 1), (0x5B, 1)]);
-        assert!(notes.iter().any(|n| n.starts_with("5A woken up")));
-    }
-
-    #[test]
-    fn lights_that_stay_stuck_are_not_switched_forever() {
-        let bus = StuckBus::new(false);
-        let (sticks, _) = search(&bus, 2, Duration::from_secs(3));
-        assert!(sticks.is_empty());
-        let switches = bus.switches.lock().unwrap();
-        assert_eq!(switches.len(), 2 * WAKES);
-        assert!(switches.iter().all(|(_, value)| *value == NORMAL_MODE));
-    }
-
-    #[test]
-    fn lights_that_answer_are_never_switched() {
-        // `FakeBus` notes every write.
-        let bus = FaintBus::new();
-        assert_eq!(search(&bus, 2, Duration::from_secs(20)).0, [0x5A, 0x5B]);
-        let writes = bus.lights.writes.lock().unwrap();
-        assert!(writes.iter().all(|w| w.1 != SWITCH_MODE));
     }
 
     #[test]
