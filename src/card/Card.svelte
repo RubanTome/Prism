@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { css } from "../lib/color";
   import ColorField from "../lib/ColorField.svelte";
-  import { effects } from "../lib/effects";
+  import EffectPicker from "../lib/EffectPicker.svelte";
   import { t } from "../lib/i18n";
   import Icon from "../lib/Icon.svelte";
   import Logo from "../lib/Logo.svelte";
@@ -130,14 +130,7 @@
             {#key lcd.info.id}<ScreenPanel status={lcd} screens={home.screens} />{/key}
           {:else}
 
-            <div class="effects" role="group" aria-label={t.effect}>
-              {#each effects as { id, bars } (id)}
-                <button aria-pressed={!light.mode && light.lighting.effect === id} onclick={() => home.choose(home.selected, id)}>
-                  <span>{#each bars as level, i (i)}<i style:height="{2 + level * 16}px" style:opacity={level ? 1 : 0.3}></i>{/each}</span>
-                  {t[id]}
-                </button>
-              {/each}
-            </div>
+            <EffectPicker lighting={light.lighting} chosen={light.mode ? null : light.lighting.effect} {frame} onpick={(effect) => home.choose(home.selected, effect)} />
 
             {#if home.modes.length}
               <div class="modes" role="group" aria-label={t.modes}>
@@ -313,32 +306,6 @@
     width: 100%;
     font-size: 13px;
     color: var(--ink-soft);
-  }
-  .effects {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
-    gap: 6px;
-  }
-  .effects button {
-    display: grid;
-    justify-items: center;
-    gap: 5px;
-    padding: 9px 2px 7px;
-    border-radius: 12px;
-    font-size: 11.5px;
-    color: var(--ink-soft);
-    background: rgb(255 255 255 / 0.06);
-  }
-  .effects span {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    height: 18px;
-  }
-  .effects i {
-    width: 3px;
-    border-radius: 2px;
-    background: currentColor;
   }
   .modes {
     display: flex;

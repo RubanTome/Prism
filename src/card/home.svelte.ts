@@ -86,7 +86,7 @@ const KINDS: [string, DeviceKind, number][] = [
 ];
 
 function effectNamed(name: unknown): Effect | null {
-  return effects.find(({ id }) => fr[id] === name || en[id] === name)?.id ?? null;
+  return effects.find((id) => fr[id] === name || en[id] === name) ?? null;
 }
 
 export class Home {

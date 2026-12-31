@@ -55,7 +55,7 @@ function states(): Hass["states"] {
   for (const [slug, , kind, leds] of list) {
     const lighting = own[slug] ?? shared;
     const attributes: Record<string, unknown> = {
-      effect_list: [...effects.map((e) => words[e.id]), "Nuit"],
+      effect_list: [...effects.map((e) => words[e]), "Nuit"],
       effect: name(lighting),
       rgb_color: lighting.color,
       brightness: lighting.brightness * 255,
@@ -113,7 +113,7 @@ const hass: Hass = {
       else dark.add(slug);
       let next = { ...(own[slug] ?? shared) };
       if (data.effect === "Nuit") next = night;
-      else if (data.effect) next = { ...next, effect: effects.find((e) => words[e.id] === data.effect)!.id, source: null };
+      else if (data.effect) next = { ...next, effect: effects.find((e) => words[e] === data.effect)!, source: null };
       if (data.rgb_color) {
         const still = next.effect === "cycle" || next.effect === "spectrum";
         next = { ...next, color: data.rgb_color as Lighting["color"], source: "single", effect: still ? "static" : next.effect };

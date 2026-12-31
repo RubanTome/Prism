@@ -1,13 +1,14 @@
 <script lang="ts">
-  import { css, hueToRgb } from "./color";
+  import { css } from "./color";
   import ColorField from "./ColorField.svelte";
-  import { effects, usual } from "./effects";
+  import EffectPicker from "./EffectPicker.svelte";
+  import { usual } from "./effects";
   import { glass } from "./glass";
   import { t } from "./i18n";
   import { prism } from "./prism.svelte";
   import ScreenPanel from "./ScreenPanel.svelte";
   import { screens } from "./screens.svelte";
-  import type { ColorOrder, Effect, Lighting, Rgb, Source } from "./types";
+  import type { ColorOrder, Lighting, Rgb, Source } from "./types";
 
   const MAX_PALETTE = 8;
   const MAX_DELAY = 1000;
@@ -32,21 +33,6 @@
     "rainbow",
     "palette",
   ]);
-
-  /** Colours of an effect once picked; those being edited for the current one. */
-  function barColor(id: Effect, i: number): string {
-    const current = id === light.effect;
-    const from = current ? source : id === "fire" ? null : (usual[id] ?? "single");
-    const colors: Rgb[] =
-      from === "rainbow" ? [0, 0.12, 0.35, 0.6, 0.78].map(hueToRgb)
-      : from === "palette" ? light.palette
-      : from === null ? [[255, 42, 0], [255, 122, 0], [255, 209, 102]]
-      : [light.color];
-    // The whole device takes one colour after the other, so every LED shows them all.
-    if (id === "cycle") return colors.length > 1 ? `linear-gradient(0deg,${colors.map(css).join()})` : css(colors[0]);
-    if (from === null) return `linear-gradient(0deg,${colors.map(css).join()})`;
-    return from === "rainbow" ? css(hueToRgb(i / 10)) : css(colors[Math.floor((i * colors.length) / 9)]);
-  }
 
   // What the lights really show now: the selected device, or all of them side by side.
   const LIVE = 32;
@@ -170,15 +156,7 @@
       {/if}
     </div>
 
-    <div class="effects" role="radiogroup" aria-label={t.effect}>
-      {#each effects as { id, bars } (id)}
-        <label class={{ active: light.effect === id }}>
-          <input type="radio" name="effect" checked={light.effect === id} onchange={() => prism.edit({ effect: id, source: null })} />
-          <span>{#each bars as level, i (i)}<i style:height="{3 + level * 23}px" style:opacity={level ? 1 : 0.25} style:background={level ? barColor(id, i) : "#fff"}></i>{/each}</span>
-          {t[id]}
-        </label>
-      {/each}
-    </div>
+    <EffectPicker lighting={light} chosen={light.effect} frame={prism.frame} onpick={(effect) => prism.edit({ effect, source: null })} />
 
     {#if light.effect.startsWith("music")}<p class="hint">{t.followsMusic}</p>{/if}
 
@@ -330,53 +308,6 @@
     font-weight: 560;
     color: var(--metal);
     background: var(--ink);
-  }
-  .effects {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 6px;
-  }
-  .effects label {
-    display: grid;
-    justify-items: center;
-    gap: 6px;
-    padding: 9px 0 7px;
-    border-radius: 14px;
-    background: rgb(255 255 255 / 0.05);
-    font-size: 11px;
-    font-stretch: 86%;
-    font-weight: 540;
-    color: var(--ink-soft);
-    cursor: pointer;
-    transition: background 140ms;
-  }
-  .effects label:hover {
-    color: var(--ink);
-    background: rgb(255 255 255 / 0.1);
-  }
-  .effects label:has(:focus-visible) {
-    outline: 2px solid var(--ink);
-  }
-  .effects label.active {
-    color: var(--ink);
-    background: rgb(4 6 10 / 0.6);
-    box-shadow: 0 0 0 2px var(--ink);
-  }
-  .effects input {
-    position: absolute;
-    opacity: 0;
-    pointer-events: none;
-  }
-  .effects span {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 2px;
-    height: 26px;
-  }
-  .effects i {
-    width: 4px;
-    border-radius: 2px;
   }
   .palette {
     display: flex;
