@@ -44,6 +44,9 @@ const WINDOW_LEAVES: Duration = Duration::from_secs(3);
 /// After the search for devices and the first look for an update.
 const STARTED: Duration = Duration::from_secs(10);
 
+/// Closing a device waits for its last write, which may never end.
+const LONGEST_END: Duration = Duration::from_secs(3);
+
 struct Prism {
     /// None only while devices are being searched for again.
     engine: Mutex<Option<Engine>>,
@@ -344,9 +347,16 @@ fn main() -> ExitCode {
             }
             RunEvent::Exit => {
                 let prism = app.state::<Prism>();
+                std::thread::spawn(|| {
+                    std::thread::sleep(LONGEST_END);
+                    system::end_now();
+                });
+                prism.store.flush();
+                if system::windows_is_stopping() {
+                    system::end_now();
+                }
                 *lock(&prism.screens) = None;
                 *lock(&prism.engine) = None;
-                prism.store.flush();
             }
             _ => {}
         });
