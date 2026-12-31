@@ -1,22 +1,13 @@
 // Mirrors crates/prism-core/src/effect.rs. The card cannot see the LEDs, so it
 // plays the same effects by itself. Sound is made up.
-import { hueToRgb } from "../lib/color";
-import { usual } from "../lib/effects";
+import { tint } from "../lib/effects";
 import type { Lighting, Rgb } from "../lib/types";
 
 const TAU = Math.PI * 2;
-const EMBERS: Rgb[] = [[255, 24, 0], [255, 70, 0], [255, 130, 10], [255, 70, 0]];
 
 const wrap = (v: number) => ((v % 1) + 1) % 1;
 const noise = (seed: number) => wrap(Math.sin(seed * 12.989) * 43758.547);
 const smooth = (f: number) => f * f * (3 - 2 * f);
-
-function blend(colors: Rgb[], turn: number): Rgb {
-  const at = wrap(turn) * colors.length;
-  const i = Math.floor(at) % colors.length;
-  const next = colors[(i + 1) % colors.length];
-  return colors[i].map((v, c) => v + (next[c] - v) * (at % 1)) as Rgb;
-}
 
 /** Smooth noise along `position` that changes with `time`. */
 function ripple(position: number, time: number) {
@@ -27,13 +18,6 @@ function ripple(position: number, time: number) {
     return a + (b - a) * fx;
   };
   return row(0) + (row(1) - row(0)) * fy;
-}
-
-function tint({ effect, source, palette, color }: Lighting, turn: number): Rgb {
-  if (!source && effect === "fire") return blend(EMBERS, turn);
-  const from = source ?? usual[effect] ?? "single";
-  if (from === "rainbow") return hueToRgb(turn);
-  return from === "palette" && palette.length ? blend(palette, turn) : color;
 }
 
 /** One plain colour per cycle, for effects that change colour while dark. */
