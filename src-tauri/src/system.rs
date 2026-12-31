@@ -20,8 +20,8 @@ use windows::{
             Memory::{HeapOptimizeResources, HeapSetInformation},
             SystemInformation::GetSystemDirectoryW,
             Threading::{
-                GetCurrentProcess, OpenProcess, SetProcessWorkingSetSize, WaitForSingleObject,
-                PROCESS_SYNCHRONIZE,
+                GetCurrentProcess, OpenProcess, SetProcessWorkingSetSize, TerminateProcess,
+                WaitForSingleObject, PROCESS_SYNCHRONIZE,
             },
         },
         UI::{
@@ -30,8 +30,8 @@ use windows::{
                 FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH,
             },
             WindowsAndMessaging::{
-                AllowSetForegroundWindow, LoadImageW, SendMessageW, ICON_BIG, IMAGE_ICON,
-                LR_SHARED, SW_SHOWNORMAL, WM_SETICON,
+                AllowSetForegroundWindow, GetSystemMetrics, LoadImageW, SendMessageW, ICON_BIG,
+                IMAGE_ICON, LR_SHARED, SM_SHUTTINGDOWN, SW_SHOWNORMAL, WM_SETICON,
             },
         },
     },
@@ -59,6 +59,23 @@ pub fn give_memory_back() {
         );
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
+}
+
+/// Whether the user is shutting down, restarting or signing out.
+pub fn windows_is_stopping() -> bool {
+    // SAFETY: only reads a number.
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+}
+
+/// Ends Prism without waiting for its devices or for the libraries it uses.
+/// Windows waits for every program before it shuts down, and nothing needs to be
+/// tidied up then. Settings must be saved before.
+pub fn end_now() -> ! {
+    // SAFETY: ends this process only.
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
+    }
+    std::process::abort()
 }
 
 /// Starts Prism again with administrator rights, to set up the memory lights.
