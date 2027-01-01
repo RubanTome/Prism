@@ -156,7 +156,7 @@
       {/if}
     </div>
 
-    <EffectPicker lighting={light} chosen={light.effect} frame={prism.frame} onpick={(effect) => prism.edit({ effect, source: null })} />
+    <EffectPicker lighting={light} chosen={light.effect} onpick={(effect) => prism.edit({ effect, source: null })} />
 
     {#if light.effect.startsWith("music")}<p class="hint">{t.followsMusic}</p>{/if}
 
