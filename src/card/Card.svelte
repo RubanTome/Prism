@@ -130,7 +130,7 @@
             {#key lcd.info.id}<ScreenPanel status={lcd} screens={home.screens} />{/key}
           {:else}
 
-            <EffectPicker lighting={light.lighting} chosen={light.mode ? null : light.lighting.effect} {frame} onpick={(effect) => home.choose(home.selected, effect)} />
+            <EffectPicker lighting={light.lighting} chosen={light.mode ? null : light.lighting.effect} onpick={(effect) => home.choose(home.selected, effect)} />
 
             {#if home.modes.length}
               <div class="modes" role="group" aria-label={t.modes}>

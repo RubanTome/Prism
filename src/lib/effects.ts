@@ -1,12 +1,11 @@
 import { hueToRgb } from "./color";
 import type { Effect, Lighting, Rgb, Source } from "./types";
 
-/** In the order of the picker: three per row, music last. */
+/** In the order of the picker. */
 export const effects: Effect[] = [
-  "static", "breathing", "wave",
-  "spectrum", "comet", "stars",
-  "strobe", "cycle", "fire",
-  "musicPulse", "musicSpectrum", "musicMeter",
+  "static", "breathing", "wave", "spectrum",
+  "comet", "stars", "strobe", "cycle",
+  "fire", "musicPulse", "musicSpectrum", "musicMeter",
 ];
 /** Where the colours of an effect come from until the user picks something else. */
 export const usual: Partial<Record<Effect, Source>> = {

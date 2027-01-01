@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { css } from "./color";
   import { glass } from "./glass";
   import { t } from "./i18n";
+  import Icon from "./Icon.svelte";
   import { prism } from "./prism.svelte";
   import type { HardwareReport } from "./types";
 
@@ -8,12 +10,25 @@
   let message = $state("");
 
   const hex = (n: number) => n.toString(16).toUpperCase().padStart(4, "0");
-  const rank = (d: { family: string | null; supported: boolean }) => Number(!!d.family) + Number(d.supported);
-  const usb = $derived(
-    [...(report?.usb ?? [])].sort((a, b) => rank(b) - rank(a)),
-  );
-
+  const lit = $derived(prism.devices.filter((d) => !d.simulated));
+  const known = $derived((report?.usb ?? []).filter((d) => d.family).sort((a, b) => Number(b.supported) - Number(a.supported)));
+  const others = $derived((report?.usb ?? []).filter((d) => !d.family));
   const memoryReady = $derived(report?.memory_access === "ready");
+  /** Identical sticks are shown once. */
+  const sticks = $derived.by(() => {
+    const groups = new Map<string, HardwareReport["memory"][number] & { count: number }>();
+    for (const stick of report?.memory ?? []) {
+      const key = JSON.stringify(stick);
+      groups.set(key, { ...stick, count: (groups.get(key)?.count ?? 0) + 1 });
+    }
+    return [...groups.values()];
+  });
+
+  /** What the lights of a device show now, as a strip. */
+  function strip(id: string) {
+    const colors = prism.frame[id] ?? [];
+    return `linear-gradient(90deg, ${[0, 0.2, 0.4, 0.6, 0.8, 0.99].map((at) => css(colors[Math.floor(at * colors.length)])).join()})`;
+  }
 
   async function scan(detect: boolean) {
     report = null;
@@ -48,80 +63,116 @@
   void scan(false);
 </script>
 
+{#snippet status(ready: boolean, text: string)}
+  <span class={["status", ready && "ready"]}>{text}</span>
+{/snippet}
+
 <section class="glass" {@attach glass({ blur: 14 })}>
   <header>
     <div>
-      <h1>{t.hardwareTitle}</h1>
-      <p>{t.hardwareIntro}</p>
+      <h1>{t.hardware}</h1>
+      <p role="status">{message || t.hardwareIntro}</p>
     </div>
     <div class="actions">
-      <button onclick={() => scan(true)} disabled={!report}>{t.rescan}</button>
-      <button class="primary" onclick={copy} disabled={!report}>{t.copy}</button>
-      <p role="status">{message}</p>
+      <button onclick={copy} disabled={!report}>{t.copy}</button>
+      <button class="primary" onclick={() => scan(true)} disabled={!report}>{t.rescan}</button>
     </div>
   </header>
 
   {#if report}
     <div class="results">
       {#if report.conflicts.length}
-        <h2>{t.conflicts}</h2>
-        <div><strong>{report.conflicts.join(", ")}</strong><p class="soft">{t.conflictsHint}</p></div>
+        <div class="notice warning">
+          <span class="badge"><Icon name="warning" /></span>
+          <div><h3>{report.conflicts.join(", ")}</h3><p>{t.conflicts}. {t.conflictsHint}</p></div>
+        </div>
+      {/if}
+      {#if report.problems.length}
+        <div class="notice warning">
+          <span class="badge"><Icon name="warning" /></span>
+          <div><h3>{t.problems}</h3>{#each report.problems as problem (problem)}<p>{problem}</p>{/each}</div>
+        </div>
       {/if}
 
-      <h2>{t.motherboard}</h2>
-      <p>{report.motherboard ?? t.none}</p>
-
-      <h2>{t.graphics}</h2>
-      <ul>
-        {#each report.graphics as card (card.pci_id)}<li><span>{card.name}</span><code>{card.pci_id}</code></li>{:else}<li>{t.none}</li>{/each}
-      </ul>
-
-      <h2>{t.memory}</h2>
-      <div>
-        <ul>
-          {#each report.memory as stick, i (i)}
-            <li class={{ known: stick.family }}>
-              <span>
-                {stick.family ?? (stick.maker || t.unnamed)}
-                {#if stick.supported}
-                  <small class={{ soon: !memoryReady }}>{memoryReady ? t.supported : t.toEnable}</small>
-                {:else if stick.family}<small class="soon">{t.unsupported}</small>{/if}
-              </span>
-              <code>{stick.part}</code>
+      <h2>{t.controlled}</h2>
+      {#if lit.length}
+        <ul class="grid">
+          {#each lit as device (device.id)}
+            <li class="tile">
+              <span class="badge"><Icon name={device.kind} /></span>
+              <div>
+                <h3>{prism.label(device)}</h3>
+                <p>{prism.ledCount(device)} {prism.ledCount(device) > 1 ? t.leds : "LED"}</p>
+              </div>
+              <i class="strip" style:background={strip(device.id)}></i>
             </li>
-          {:else}<li>{t.none}</li>{/each}
+          {/each}
         </ul>
-        {#if report.memory_access && !memoryReady}
-          <p class="soft">{report.memory_access === "driverMissing" ? t.memoryDriver : t.memoryAdmin}</p>
-          <button class="step" onclick={enableMemory}>{t.enableMemory}</button>
-        {/if}
-      </div>
+      {:else}
+        <p class="empty">{t.nothingControlled}</p>
+      {/if}
+
+      <h2>{t.inThisPc}</h2>
+      <ul class="grid">
+        <li class="tile">
+          <span class="badge"><Icon name="motherboard" /></span>
+          <div><p>{t.motherboard}</p><h3>{report.motherboard ?? t.none}</h3></div>
+        </li>
+        {#each report.graphics as card, i (i)}
+          <li class="tile" title={card.pci_id}>
+            <span class="badge"><Icon name="gpu" /></span>
+            <div><p>{t.gpu}</p><h3>{card.name}</h3></div>
+          </li>
+        {/each}
+        {#each sticks as stick, i (i)}
+          <li class="tile" title={stick.part}>
+            <span class="badge"><Icon name="memory" /></span>
+            <div>
+              <p>{t.memory}</p>
+              <h3>{stick.count > 1 ? `${stick.count} × ` : ""}{stick.family ?? (stick.maker || t.unnamed)}</h3>
+              {#if stick.supported}{@render status(memoryReady, memoryReady ? t.supported : t.toEnable)}
+              {:else if stick.family}{@render status(false, t.unsupported)}{/if}
+            </div>
+          </li>
+        {/each}
+      </ul>
+      {#if report.memory_access && !memoryReady}
+        <div class="notice">
+          <span class="badge"><Icon name="memory" /></span>
+          <div><h3>{t.enableMemory}</h3><p>{report.memory_access === "driverMissing" ? t.memoryDriver : t.memoryAdmin}</p></div>
+          <button class="primary" onclick={enableMemory}>{t.enable}</button>
+        </div>
+      {/if}
 
       <h2>{t.usb}</h2>
-      <ul>
-        {#each usb as device, i (i)}
-          <li class={{ known: device.family }}>
-            <span>
-              {device.family ?? (device.name || t.unnamed)}
-              {#if device.family}<small class={{ soon: !device.supported }}>{device.supported ? t.supported : t.unsupported}</small>{/if}
-            </span>
-            <code>{hex(device.vendor_id)}:{hex(device.product_id)}</code>
-          </li>
-        {:else}<li>{t.none}</li>{/each}
-      </ul>
-
-      {#if report.drivers.length}
-        <h2>{t.drivers}</h2>
-        <ul class="log">{#each report.drivers as line, i (i)}<li>{line}</li>{/each}</ul>
-      {/if}
-
-      {#if report.problems.length}
-        <h2>{t.problems}</h2>
-        <ul>{#each report.problems as problem (problem)}<li>{problem}</li>{/each}</ul>
-      {/if}
+      <div class="list">
+        {#each known as device, i (i)}
+          <div class="row">
+            <Icon name="other" />
+            <h3>{device.family}</h3>
+            {@render status(device.supported, device.supported ? t.supported : t.unsupported)}
+            <span class="code">{hex(device.vendor_id)}:{hex(device.product_id)}</span>
+          </div>
+        {/each}
+        {#if others.length}
+          <details>
+            <summary>{t.otherUsb}<span>{others.length}</span></summary>
+            {#each others as device, i (i)}
+              <p>{device.name || t.unnamed}<span class="code">{hex(device.vendor_id)}:{hex(device.product_id)}</span></p>
+            {/each}
+          </details>
+        {/if}
+        {#if !report.usb.length}<p class="row">{t.none}</p>{/if}
+        {#if report.drivers.length}
+          <details>
+            <summary>{t.driverDetails}<span>{report.drivers.length}</span></summary>
+            {#each report.drivers as line, i (i)}<p>{line}</p>{/each}
+          </details>
+        {/if}
+      </div>
     </div>
   {:else}
-    <p role="status">{t.scanning}</p>
+    <p class="empty" role="status">{t.scanning}</p>
   {/if}
 </section>
 
@@ -131,106 +182,223 @@
     inset: 48px 20px 20px 152px;
     display: flex;
     flex-direction: column;
-    gap: 20px;
-    padding: 30px 34px 0;
+    gap: 22px;
+    padding: 30px 0 0;
     border-radius: 38px;
+    overflow: hidden;
   }
   header {
     display: flex;
+    align-items: start;
     justify-content: space-between;
     gap: 30px;
-  }
-  header p {
-    max-width: 58ch;
-    margin-top: 6px;
-    color: var(--ink-soft);
+    padding: 0 34px;
   }
   h1 {
     font-size: 25px;
   }
+  h2 {
+    margin: 14px 0 -2px;
+    font-size: 15px;
+  }
+  h2:first-child {
+    margin-top: 0;
+  }
+  h3 {
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+  p {
+    font-size: 13px;
+    color: var(--ink-soft);
+  }
+  header p {
+    max-width: 62ch;
+    margin-top: 5px;
+    font-size: 14px;
+  }
   .actions {
-    display: grid;
-    grid-template-columns: auto auto;
-    align-content: start;
-    gap: 8px;
+    display: flex;
     flex: none;
+    gap: 8px;
   }
-  .step {
-    margin-top: 10px;
-  }
-  .step,
-  .actions button {
+  button {
+    flex: none;
     height: 38px;
-    padding: 0 16px;
+    padding: 0 17px;
     border-radius: 19px;
     font-weight: 560;
-    background: rgb(255 255 255 / 0.15);
+    background: rgb(255 255 255 / 0.14);
   }
-  .actions .primary {
+  .primary {
     color: var(--metal);
     background: var(--ink);
   }
-  .actions button:disabled {
+  button:disabled {
     opacity: 0.5;
     cursor: default;
   }
-  .actions p {
-    grid-column: 1 / -1;
-    min-height: 1.45em;
-    margin: 0;
-    text-align: right;
-  }
   .results {
-    display: grid;
-    grid-template-columns: 170px minmax(0, 1fr);
-    gap: 22px 24px;
-    align-content: start;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding-bottom: 30px;
+    padding: 0 34px 34px;
     user-select: text;
   }
-  h2 {
-    font-size: 14px;
+  .results > :global(*) {
+    flex: none;
   }
-  ul {
+  .results::-webkit-scrollbar {
+    width: 6px;
+  }
+  .results::-webkit-scrollbar-track {
+    margin-bottom: 34px;
+  }
+  .results::-webkit-scrollbar-thumb {
+    border-radius: 3px;
+    background: rgb(255 255 255 / 0.3);
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 10px;
     padding: 0;
     list-style: none;
   }
-  li {
-    display: flex;
-    justify-content: space-between;
-    gap: 20px;
-    padding-bottom: 9px;
+  .tile,
+  .notice,
+  .list {
+    border-radius: 22px;
+    background: rgb(255 255 255 / 0.06);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.07);
   }
-  .known span {
-    font-weight: 640;
+  .tile {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 14px;
+    padding: 15px;
   }
-  small {
-    margin-left: 10px;
-    padding: 3px 9px;
-    border-radius: 10px;
-    font-size: 11.5px;
-    color: var(--metal);
-    background: var(--ink);
+  .badge {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 46px;
+    height: 46px;
+    border-radius: 15px;
+    background: rgb(255 255 255 / 0.09);
   }
-  .soon {
-    color: var(--ink);
-    background: rgb(255 255 255 / 0.17);
+  .strip {
+    grid-column: 1 / -1;
+    height: 5px;
+    border-radius: 3px;
   }
-  .soft,
-  .log {
-    color: var(--ink-soft);
-  }
-  .log li {
-    overflow-wrap: anywhere;
-  }
-  code {
-    font: inherit;
+  .code {
+    font-size: 12px;
     font-variant-numeric: tabular-nums;
     color: var(--ink-soft);
     overflow-wrap: anywhere;
+  }
+  .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    font-weight: 540;
+    color: var(--ink-soft);
+  }
+  .tile .status {
+    margin-top: 3px;
+  }
+  .status::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #ffb02e;
+  }
+  .status.ready::before {
+    background: #3ddc84;
+  }
+  .notice {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 15px;
+  }
+  .notice div {
+    flex: 1;
+    min-width: 0;
+  }
+  .notice p {
+    max-width: 78ch;
+  }
+  .warning {
+    background: rgb(255 176 46 / 0.12);
+    box-shadow: inset 0 0 0 1px rgb(255 176 46 / 0.24);
+  }
+  .warning .badge {
+    color: #ffc562;
+    background: rgb(255 176 46 / 0.16);
+  }
+  .list > * {
+    padding: 13px 18px;
+  }
+  .list > * + * {
+    border-top: 1px solid rgb(255 255 255 / 0.08);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+  }
+  .row .code {
+    min-width: 76px;
+    margin-left: auto;
     text-align: right;
+  }
+  .row .status {
+    margin-left: 4px;
+  }
+  summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 560;
+    cursor: pointer;
+  }
+  summary span {
+    color: var(--ink-soft);
+  }
+  summary::after {
+    content: "";
+    width: 7px;
+    height: 7px;
+    margin: -3px 3px 0 auto;
+    border: solid var(--ink-soft);
+    border-width: 0 2px 2px 0;
+    rotate: 45deg;
+    transition: rotate 160ms;
+  }
+  details[open] summary::after {
+    rotate: 225deg;
+  }
+  details p {
+    display: flex;
+    justify-content: space-between;
+    gap: 20px;
+    padding-top: 9px;
+    overflow-wrap: anywhere;
+  }
+  .empty {
+    color: var(--ink-soft);
+  }
+  section > .empty {
+    padding: 0 34px;
   }
 </style>
